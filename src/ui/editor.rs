@@ -1,0 +1,832 @@
+//! The configurator's editing model, independent of any view: a draft copy
+//! of the config, what is selected, and every edit the panes make. Pure so it
+//! is unit-tested without a window.
+
+use crate::config::{Config, DisplaySetup, Layout, LayoutVariant, StarterPreset, WindowRule};
+use crate::hotkeys_parse;
+
+/// The editor's snap grid, in percent.
+pub const SNAP: f64 = 5.0;
+/// Smallest tile edge, in percent.
+pub const MIN_TILE: f64 = 5.0;
+
+/// Rounds `value` to the nearest multiple of `step`.
+pub fn snap(value: f64, step: f64) -> f64 {
+    if step <= 0.0 {
+        return value;
+    }
+    (value / step).round() * step
+}
+
+/// Rounds to two decimals (what the config file keeps readable).
+pub fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Keeps a tile inside its screen with at least [`MIN_TILE`] per side.
+pub fn clamp_rule(rule: &mut WindowRule) {
+    rule.width = rule.width.clamp(MIN_TILE, 100.0);
+    rule.height = rule.height.clamp(MIN_TILE, 100.0);
+    rule.x = rule.x.clamp(0.0, 100.0 - rule.width);
+    rule.y = rule.y.clamp(0.0, 100.0 - rule.height);
+    rule.screen = rule.screen.max(1);
+}
+
+/// The canonical form of a hotkey (`"Option + 1"` → `"alt+1"`), or `None`
+/// when it does not parse.
+pub fn normalize_hotkey(hotkey: &str) -> Option<String> {
+    hotkeys_parse::parse_hotkey(hotkey).map(|h| h.to_config_string())
+}
+
+/// The other layout (index) already bound to `hotkey`, if any.
+pub fn hotkey_conflict(config: &Config, hotkey: &str, except: Option<usize>) -> Option<usize> {
+    let wanted = normalize_hotkey(hotkey)?;
+    config.layouts.iter().enumerate().find_map(|(i, l)| {
+        (Some(i) != except && normalize_hotkey(&l.hotkey).as_deref() == Some(wanted.as_str()))
+            .then_some(i)
+    })
+}
+
+/// The first free `alt+1` … `alt+9`, or empty when they are all taken.
+pub fn next_free_hotkey(config: &Config) -> String {
+    (1..=9)
+        .map(|n| format!("alt+{n}"))
+        .find(|h| hotkey_conflict(config, h, None).is_none())
+        .unwrap_or_default()
+}
+
+/// One-click window placements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    LeftHalf,
+    RightHalf,
+    Full,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    LeftThird,
+    CenterThird,
+    RightThird,
+}
+
+impl Placement {
+    pub const ALL: [Placement; 10] = [
+        Placement::LeftHalf,
+        Placement::RightHalf,
+        Placement::Full,
+        Placement::TopLeft,
+        Placement::TopRight,
+        Placement::BottomLeft,
+        Placement::BottomRight,
+        Placement::LeftThird,
+        Placement::CenterThird,
+        Placement::RightThird,
+    ];
+
+    /// `(x, y, width, height)` in percent.
+    pub fn rect(self) -> (f64, f64, f64, f64) {
+        match self {
+            Placement::LeftHalf => (0.0, 0.0, 50.0, 100.0),
+            Placement::RightHalf => (50.0, 0.0, 50.0, 100.0),
+            Placement::Full => (0.0, 0.0, 100.0, 100.0),
+            Placement::TopLeft => (0.0, 0.0, 50.0, 50.0),
+            Placement::TopRight => (50.0, 0.0, 50.0, 50.0),
+            Placement::BottomLeft => (0.0, 50.0, 50.0, 50.0),
+            Placement::BottomRight => (50.0, 50.0, 50.0, 50.0),
+            Placement::LeftThird => (0.0, 0.0, 33.33, 100.0),
+            Placement::CenterThird => (33.33, 0.0, 33.34, 100.0),
+            Placement::RightThird => (66.67, 0.0, 33.33, 100.0),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Placement::LeftHalf => "Left 50%",
+            Placement::RightHalf => "Right 50%",
+            Placement::Full => "Full",
+            Placement::TopLeft => "Top Left",
+            Placement::TopRight => "Top Right",
+            Placement::BottomLeft => "Bottom Left",
+            Placement::BottomRight => "Bottom Right",
+            Placement::LeftThird => "Left Third",
+            Placement::CenterThird => "Center Third",
+            Placement::RightThird => "Right Third",
+        }
+    }
+}
+
+/// A geometry badge: `0, 0 · 50×100%`.
+pub fn geometry_label(rule: &WindowRule) -> String {
+    let n = |v: f64| {
+        let r = round2(v);
+        if r.fract() == 0.0 {
+            format!("{}", r as i64)
+        } else {
+            format!("{r}")
+        }
+    };
+    format!(
+        "{}, {} · {}×{}%",
+        n(rule.x),
+        n(rule.y),
+        n(rule.width),
+        n(rule.height)
+    )
+}
+
+/// The draft config being edited, the saved config it started from, and
+/// the selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Editor {
+    pub saved: Config,
+    pub draft: Config,
+    pub layout: usize,
+    pub variant: usize,
+    pub window: Option<usize>,
+}
+
+impl Editor {
+    pub fn new(config: Config, setup: &DisplaySetup) -> Self {
+        let mut editor = Self {
+            saved: config.clone(),
+            draft: config,
+            layout: 0,
+            variant: 0,
+            window: None,
+        };
+        editor.select_layout(0, setup);
+        editor
+    }
+
+    /// The draft differs from what is on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.draft != self.saved
+    }
+
+    /// A new config arrived from disk (saved, reloaded). Unsaved edits are
+    /// kept; otherwise the draft follows the file.
+    pub fn rebase(&mut self, saved: Config, setup: &DisplaySetup) {
+        let was_dirty = self.is_dirty();
+        let follows = !was_dirty || self.draft == saved;
+        self.saved = saved;
+        if follows {
+            self.draft = self.saved.clone();
+        }
+        self.clamp_selection(setup);
+    }
+
+    /// Drops every unsaved edit.
+    pub fn discard(&mut self, setup: &DisplaySetup) {
+        self.draft = self.saved.clone();
+        self.clamp_selection(setup);
+    }
+
+    fn clamp_selection(&mut self, setup: &DisplaySetup) {
+        if self.layout >= self.draft.layouts.len() {
+            self.layout = self.draft.layouts.len().saturating_sub(1);
+            self.variant = self
+                .current_layout()
+                .and_then(|l| l.matching_variant_index(setup))
+                .unwrap_or(0);
+            self.window = None;
+        }
+        let variants = self.current_layout().map_or(0, |l| l.variants.len());
+        if self.variant >= variants {
+            self.variant = variants.saturating_sub(1);
+            self.window = None;
+        }
+        let windows = self.current_variant().map_or(0, |v| v.windows.len());
+        if self.window.is_some_and(|w| w >= windows) {
+            self.window = None;
+        }
+    }
+
+    // MARK: Selection
+
+    pub fn current_layout(&self) -> Option<&Layout> {
+        self.draft.layouts.get(self.layout)
+    }
+
+    pub fn current_variant(&self) -> Option<&LayoutVariant> {
+        self.current_layout()?.variants.get(self.variant)
+    }
+
+    pub fn current_window(&self) -> Option<&WindowRule> {
+        self.current_variant()?.windows.get(self.window?)
+    }
+
+    fn layout_mut(&mut self) -> Option<&mut Layout> {
+        self.draft.layouts.get_mut(self.layout)
+    }
+
+    fn variant_mut(&mut self) -> Option<&mut LayoutVariant> {
+        let variant = self.variant;
+        self.layout_mut()?.variants.get_mut(variant)
+    }
+
+    /// Selects layout `index` on the variant for `setup` (else its first).
+    pub fn select_layout(&mut self, index: usize, setup: &DisplaySetup) {
+        self.layout = index.min(self.draft.layouts.len().saturating_sub(1));
+        self.variant = self
+            .current_layout()
+            .and_then(|l| l.matching_variant_index(setup))
+            .unwrap_or(0);
+        self.window = None;
+    }
+
+    pub fn select_variant(&mut self, index: usize) {
+        let count = self.current_layout().map_or(0, |l| l.variants.len());
+        if index < count {
+            self.variant = index;
+            self.window = None;
+        }
+    }
+
+    pub fn select_window(&mut self, index: Option<usize>) {
+        let count = self.current_variant().map_or(0, |v| v.windows.len());
+        self.window = index.filter(|&i| i < count);
+    }
+
+    /// Whether the selected layout has a variant for `setup`.
+    pub fn has_variant_for(&self, setup: &DisplaySetup) -> bool {
+        self.current_layout()
+            .is_some_and(|l| l.matching_variant(setup).is_some())
+    }
+
+    // MARK: Layouts
+
+    /// Adds `Layout N` (next free `alt+N`) with an empty variant for `setup`.
+    pub fn add_layout(&mut self, setup: &DisplaySetup) -> usize {
+        let mut n = self.draft.layouts.len() + 1;
+        while self
+            .draft
+            .layouts
+            .iter()
+            .any(|l| l.name == format!("Layout {n}"))
+        {
+            n += 1;
+        }
+        let hotkey = next_free_hotkey(&self.draft);
+        self.draft.layouts.push(Layout {
+            name: format!("Layout {n}"),
+            hotkey,
+            variants: vec![LayoutVariant {
+                name: setup.short_name(),
+                display_setup: setup.clone(),
+                windows: Vec::new(),
+            }],
+        });
+        let index = self.draft.layouts.len() - 1;
+        self.select_layout(index, setup);
+        index
+    }
+
+    pub fn delete_layout(&mut self, index: usize, setup: &DisplaySetup) {
+        if index >= self.draft.layouts.len() {
+            return;
+        }
+        self.draft.layouts.remove(index);
+        let next = if self.layout > index {
+            self.layout - 1
+        } else {
+            self.layout
+        };
+        self.select_layout(next, setup);
+    }
+
+    pub fn rename_layout(&mut self, name: &str) {
+        if let Some(layout) = self.layout_mut() {
+            layout.name = name.to_string();
+        }
+    }
+
+    /// Binds `hotkey` (normalized) to layout `index`. Rejects a hotkey that
+    /// does not parse or that another layout uses (`Err` names it).
+    pub fn set_hotkey(&mut self, index: usize, hotkey: &str) -> Result<String, HotkeyError> {
+        let normalized = normalize_hotkey(hotkey).ok_or(HotkeyError::Invalid)?;
+        if let Some(other) = hotkey_conflict(&self.draft, &normalized, Some(index)) {
+            return Err(HotkeyError::Duplicate {
+                layout: other,
+                name: self.draft.layouts[other].name.clone(),
+            });
+        }
+        let layout = self
+            .draft
+            .layouts
+            .get_mut(index)
+            .ok_or(HotkeyError::Invalid)?;
+        layout.hotkey = normalized.clone();
+        Ok(normalized)
+    }
+
+    pub fn clear_hotkey(&mut self, index: usize) {
+        if let Some(layout) = self.draft.layouts.get_mut(index) {
+            layout.hotkey.clear();
+        }
+    }
+
+    // MARK: Variants
+
+    pub fn rename_variant(&mut self, name: &str) {
+        if let Some(variant) = self.variant_mut() {
+            variant.name = name.to_string();
+        }
+    }
+
+    /// Adds an empty variant of the selected layout for `setup`.
+    pub fn add_variant_for(&mut self, setup: &DisplaySetup) {
+        self.push_variant(setup, Vec::new());
+    }
+
+    /// Copies the selected variant's windows into a new variant for
+    /// `setup` (screens past its display count go to its last screen).
+    pub fn copy_variant_to(&mut self, setup: &DisplaySetup) {
+        let screens = setup.display_count().max(1) as u32;
+        let windows = self
+            .current_variant()
+            .map(|v| {
+                v.windows
+                    .iter()
+                    .cloned()
+                    .map(|mut w| {
+                        w.screen = w.screen.clamp(1, screens);
+                        w
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.push_variant(setup, windows);
+    }
+
+    fn push_variant(&mut self, setup: &DisplaySetup, windows: Vec<WindowRule>) {
+        if self.has_variant_for(setup) {
+            return;
+        }
+        let Some(layout) = self.layout_mut() else {
+            return;
+        };
+        layout.variants.push(LayoutVariant {
+            name: setup.short_name(),
+            display_setup: setup.clone(),
+            windows,
+        });
+        self.variant = layout.variants.len() - 1;
+        self.window = None;
+    }
+
+    pub fn delete_variant(&mut self, index: usize) {
+        let Some(layout) = self.layout_mut() else {
+            return;
+        };
+        if index < layout.variants.len() && layout.variants.len() > 1 {
+            layout.variants.remove(index);
+            let count = layout.variants.len();
+            self.variant = self.variant.min(count - 1);
+            self.window = None;
+        }
+    }
+
+    // MARK: Windows
+
+    /// Adds a window for `app` (the right half, or the full screen when the
+    /// variant is empty) and selects it.
+    pub fn add_window(&mut self, app: &str) -> Option<usize> {
+        let variant = self.variant_mut()?;
+        let (x, y, w, h) = if variant.windows.is_empty() {
+            Placement::Full.rect()
+        } else {
+            Placement::RightHalf.rect()
+        };
+        variant.windows.push(WindowRule::new(app, x, y, w, h));
+        let index = variant.windows.len() - 1;
+        self.window = Some(index);
+        Some(index)
+    }
+
+    pub fn delete_window(&mut self) {
+        let Some(index) = self.window else {
+            return;
+        };
+        if let Some(variant) = self.variant_mut()
+            && index < variant.windows.len()
+        {
+            variant.windows.remove(index);
+        }
+        self.window = None;
+    }
+
+    /// Edits the selected window, keeping it inside its screen.
+    pub fn update_window(&mut self, f: impl FnOnce(&mut WindowRule)) {
+        let Some(index) = self.window else {
+            return;
+        };
+        if let Some(rule) = self
+            .variant_mut()
+            .and_then(|variant| variant.windows.get_mut(index))
+        {
+            f(rule);
+            clamp_rule(rule);
+        }
+    }
+
+    /// Edits window `index` of the selected variant (canvas drags).
+    pub fn set_window(&mut self, index: usize, rule: WindowRule) {
+        if let Some(slot) = self
+            .variant_mut()
+            .and_then(|variant| variant.windows.get_mut(index))
+        {
+            *slot = rule;
+            clamp_rule(slot);
+        }
+    }
+
+    pub fn place_window(&mut self, placement: Placement) {
+        let (x, y, w, h) = placement.rect();
+        self.update_window(|rule| {
+            rule.x = x;
+            rule.y = y;
+            rule.width = w;
+            rule.height = h;
+        });
+    }
+
+    // MARK: Settings
+
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.draft);
+    }
+}
+
+/// Why a hotkey was not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyError {
+    Invalid,
+    Duplicate { layout: usize, name: String },
+}
+
+impl HotkeyError {
+    pub fn message(&self, hotkey: &str) -> String {
+        let shown = hotkeys_parse::format_display(hotkey);
+        match self {
+            HotkeyError::Invalid => {
+                format!("{shown} is not a supported shortcut. Use a modifier plus a key.")
+            }
+            HotkeyError::Duplicate { name, .. } => {
+                let name = if name.is_empty() {
+                    "another layout"
+                } else {
+                    name
+                };
+                format!("{shown} is already used by “{name}”.")
+            }
+        }
+    }
+}
+
+// MARK: - Onboarding
+
+/// The steps of the setup tour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TourStep {
+    Welcome,
+    Access,
+    FirstLayout,
+    Done,
+}
+
+impl TourStep {
+    pub const ALL: [TourStep; 4] = [
+        TourStep::Welcome,
+        TourStep::Access,
+        TourStep::FirstLayout,
+        TourStep::Done,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+
+    pub fn next(self) -> Option<TourStep> {
+        Self::ALL.get(self.index() + 1).copied()
+    }
+
+    pub fn previous(self) -> Option<TourStep> {
+        self.index().checked_sub(1).map(|i| Self::ALL[i])
+    }
+}
+
+/// The setup tour's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tour {
+    pub step: TourStep,
+    /// The starter layout to write; `None` keeps the layouts already there.
+    pub preset: Option<StarterPreset>,
+    /// The preset shown in the welcome showcase.
+    pub showcase: usize,
+    /// A starter config was requested from this tour.
+    pub wrote_starter: bool,
+}
+
+impl Tour {
+    /// A tour that never offers to overwrite existing layouts by default.
+    pub fn new(has_layouts: bool) -> Self {
+        Self {
+            step: TourStep::Welcome,
+            preset: (!has_layouts).then_some(StarterPreset::SplitHalf),
+            showcase: 0,
+            wrote_starter: false,
+        }
+    }
+
+    /// Moves on. Leaving the first-layout step returns the preset to write
+    /// (once); the last step returns `Finished`.
+    pub fn advance(&mut self) -> TourAdvance {
+        match self.step {
+            TourStep::FirstLayout => {
+                self.step = TourStep::Done;
+                match self.preset {
+                    Some(preset) if !self.wrote_starter => {
+                        self.wrote_starter = true;
+                        TourAdvance::WriteStarter(preset)
+                    }
+                    _ => TourAdvance::Moved,
+                }
+            }
+            step => match step.next() {
+                Some(next) => {
+                    self.step = next;
+                    TourAdvance::Moved
+                }
+                None => TourAdvance::Finished,
+            },
+        }
+    }
+
+    pub fn back(&mut self) {
+        if let Some(previous) = self.step.previous() {
+            self.step = previous;
+        }
+    }
+}
+
+/// What [`Tour::advance`] asks the caller to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TourAdvance {
+    Moved,
+    WriteStarter(StarterPreset),
+    Finished,
+}
+
+/// The app names a starter preset fills its tiles with: running apps
+/// (visible ones first), never Vitrail itself.
+pub fn starter_apps(apps: &[crate::state::RunningAppInfo]) -> Vec<String> {
+    let mut sorted: Vec<&crate::state::RunningAppInfo> = apps
+        .iter()
+        .filter(|a| !a.name.trim().is_empty() && !a.name.eq_ignore_ascii_case("vitrail"))
+        .collect();
+    sorted.sort_by_key(|a| (a.is_hidden, !a.is_active));
+    let mut names: Vec<String> = Vec::new();
+    for app in sorted {
+        if !names.contains(&app.name) {
+            names.push(app.name.clone());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::{EXAMPLE, desk_setup, macbook_setup};
+    use crate::state::RunningAppInfo;
+
+    fn editor() -> Editor {
+        Editor::new(Config::parse(EXAMPLE, &macbook_setup()), &macbook_setup())
+    }
+
+    #[test]
+    fn snapping_rounds_to_the_grid() {
+        assert_eq!(snap(12.4, SNAP), 10.0);
+        assert_eq!(snap(12.6, SNAP), 15.0);
+        assert_eq!(snap(-2.0, SNAP), -0.0);
+        assert_eq!(snap(33.0, 0.0), 33.0);
+        assert_eq!(round2(33.333), 33.33);
+    }
+
+    #[test]
+    fn clamping_keeps_tiles_on_screen() {
+        let mut rule = WindowRule::new("A", 90.0, -5.0, 30.0, 2.0);
+        clamp_rule(&mut rule);
+        assert_eq!(
+            (rule.x, rule.y, rule.width, rule.height),
+            (70.0, 0.0, 30.0, 5.0)
+        );
+        let mut huge = WindowRule::new("B", 0.0, 0.0, 400.0, 100.0);
+        huge.screen = 0;
+        clamp_rule(&mut huge);
+        assert_eq!((huge.width, huge.screen), (100.0, 1));
+    }
+
+    #[test]
+    fn selects_the_variant_of_the_current_setup() {
+        let e = Editor::new(Config::parse(EXAMPLE, &macbook_setup()), &desk_setup());
+        assert_eq!(e.current_variant().unwrap().name, "Desk");
+        let e = editor();
+        assert_eq!(e.current_variant().unwrap().name, "MacBook");
+    }
+
+    #[test]
+    fn dirty_tracking_follows_edits_and_saves() {
+        let mut e = editor();
+        assert!(!e.is_dirty());
+        e.rename_layout("home");
+        assert!(e.is_dirty());
+        // A save round-trips: the saved config now equals the draft.
+        let saved = e.draft.clone();
+        e.rebase(saved, &macbook_setup());
+        assert!(!e.is_dirty());
+        e.update_settings(|c| c.hide_others = false);
+        assert!(e.is_dirty());
+        e.discard(&macbook_setup());
+        assert!(!e.is_dirty());
+        assert!(e.draft.hide_others);
+    }
+
+    #[test]
+    fn external_reload_keeps_unsaved_edits() {
+        let mut e = editor();
+        e.rename_layout("draft name");
+        let mut on_disk = e.saved.clone();
+        on_disk.hide_others = false;
+        e.rebase(on_disk.clone(), &macbook_setup());
+        assert_eq!(e.saved, on_disk);
+        assert_eq!(e.draft.layouts[0].name, "draft name");
+        // Without edits the draft follows the file.
+        let mut clean = editor();
+        clean.rebase(on_disk.clone(), &macbook_setup());
+        assert_eq!(clean.draft, on_disk);
+    }
+
+    #[test]
+    fn layout_crud() {
+        let mut e = editor();
+        let index = e.add_layout(&macbook_setup());
+        assert_eq!(index, 2);
+        let added = e.current_layout().unwrap();
+        assert_eq!(added.name, "Layout 3");
+        assert_eq!(added.hotkey, "alt+3", "alt+1 and alt+2 are taken");
+        assert_eq!(added.variants[0].name, "MacBook");
+        assert!(e.has_variant_for(&macbook_setup()));
+
+        e.select_layout(0, &macbook_setup());
+        e.delete_layout(0, &macbook_setup());
+        assert_eq!(e.draft.layouts.len(), 2);
+        assert_eq!(e.current_layout().unwrap().name, "work");
+        e.delete_layout(1, &macbook_setup());
+        e.delete_layout(0, &macbook_setup());
+        assert!(e.current_layout().is_none());
+        e.delete_layout(5, &macbook_setup());
+        assert!(e.draft.layouts.is_empty());
+    }
+
+    #[test]
+    fn window_crud_and_placement() {
+        let mut e = editor();
+        assert_eq!(e.current_variant().unwrap().windows.len(), 2);
+        let i = e.add_window("Notes").unwrap();
+        assert_eq!(i, 2);
+        assert_eq!(e.current_window().unwrap().app, "Notes");
+        e.place_window(Placement::BottomRight);
+        let w = e.current_window().unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (50.0, 50.0, 50.0, 50.0));
+        e.update_window(|w| w.width = 80.0);
+        let w = e.current_window().unwrap();
+        assert_eq!((w.x, w.width), (20.0, 80.0), "kept on screen");
+        e.delete_window();
+        assert_eq!(e.current_variant().unwrap().windows.len(), 2);
+        assert!(e.window.is_none());
+        e.select_window(Some(9));
+        assert!(e.window.is_none());
+    }
+
+    #[test]
+    fn variants_for_the_current_setup() {
+        let mut e = editor();
+        e.select_layout(1, &desk_setup());
+        assert!(!e.has_variant_for(&desk_setup()));
+        e.copy_variant_to(&desk_setup());
+        assert!(e.has_variant_for(&desk_setup()));
+        let v = e.current_variant().unwrap();
+        assert_eq!(v.name, "Studio Display XDR + 1");
+        assert_eq!(v.windows.len(), 2);
+        // Adding again does nothing.
+        e.add_variant_for(&desk_setup());
+        assert_eq!(e.current_layout().unwrap().variants.len(), 2);
+        e.rename_variant("Desk");
+        assert_eq!(e.current_variant().unwrap().name, "Desk");
+        e.delete_variant(1);
+        assert_eq!(e.current_layout().unwrap().variants.len(), 1);
+        e.delete_variant(0);
+        assert_eq!(
+            e.current_layout().unwrap().variants.len(),
+            1,
+            "the last variant stays"
+        );
+    }
+
+    #[test]
+    fn duplicate_hotkeys_are_rejected() {
+        let mut e = editor();
+        assert_eq!(
+            e.set_hotkey(1, "option+1"),
+            Err(HotkeyError::Duplicate {
+                layout: 0,
+                name: "perso".into()
+            })
+        );
+        assert_eq!(e.set_hotkey(1, "nonsense"), Err(HotkeyError::Invalid));
+        assert_eq!(e.set_hotkey(1, "Cmd + Shift + K"), Ok("shift+cmd+k".into()));
+        assert_eq!(e.draft.layouts[1].hotkey, "shift+cmd+k");
+        // Re-binding a layout's own hotkey is fine.
+        assert!(e.set_hotkey(0, "alt+1").is_ok());
+        assert_eq!(hotkey_conflict(&e.draft, "alt+1", None), Some(0));
+        assert_eq!(hotkey_conflict(&e.draft, "alt+1", Some(0)), None);
+        let msg = HotkeyError::Duplicate {
+            layout: 0,
+            name: "perso".into(),
+        }
+        .message("alt+1");
+        assert_eq!(msg, "⌥1 is already used by “perso”.");
+    }
+
+    #[test]
+    fn next_free_hotkey_skips_used_ones() {
+        let mut config = Config::default();
+        assert_eq!(next_free_hotkey(&config), "alt+1");
+        config = Config::parse(EXAMPLE, &macbook_setup());
+        assert_eq!(next_free_hotkey(&config), "alt+3");
+    }
+
+    #[test]
+    fn geometry_badges() {
+        let rule = WindowRule::new("A", 0.0, 0.0, 50.0, 100.0);
+        assert_eq!(geometry_label(&rule), "0, 0 · 50×100%");
+        let third = WindowRule::new("A", 33.33, 0.0, 33.34, 100.0);
+        assert_eq!(geometry_label(&third), "33.33, 0 · 33.34×100%");
+    }
+
+    #[test]
+    fn tour_steps_and_starter_write() {
+        let mut tour = Tour::new(false);
+        assert_eq!(tour.step, TourStep::Welcome);
+        tour.back();
+        assert_eq!(tour.step, TourStep::Welcome);
+        assert_eq!(tour.advance(), TourAdvance::Moved);
+        assert_eq!(tour.step, TourStep::Access);
+        assert_eq!(tour.advance(), TourAdvance::Moved);
+        assert_eq!(tour.step, TourStep::FirstLayout);
+        assert_eq!(
+            tour.advance(),
+            TourAdvance::WriteStarter(StarterPreset::SplitHalf)
+        );
+        assert_eq!(tour.step, TourStep::Done);
+        tour.back();
+        assert_eq!(
+            tour.advance(),
+            TourAdvance::Moved,
+            "the starter is written once"
+        );
+        assert_eq!(tour.advance(), TourAdvance::Finished);
+        assert_eq!(TourStep::Done.next(), None);
+        assert_eq!(TourStep::Access.previous(), Some(TourStep::Welcome));
+    }
+
+    #[test]
+    fn replaying_the_tour_keeps_existing_layouts() {
+        let mut tour = Tour::new(true);
+        assert_eq!(tour.preset, None);
+        tour.step = TourStep::FirstLayout;
+        assert_eq!(tour.advance(), TourAdvance::Moved);
+    }
+
+    #[test]
+    fn starter_apps_prefer_visible_apps() {
+        let app = |name: &str, active: bool, hidden: bool| RunningAppInfo {
+            name: name.into(),
+            bundle_id: None,
+            bundle_path: None,
+            pid: 1,
+            is_active: active,
+            is_hidden: hidden,
+        };
+        let apps = vec![
+            app("Hidden", false, true),
+            app("Vitrail", true, false),
+            app("Safari", false, false),
+            app("Slack", true, false),
+            app("Safari", false, false),
+        ];
+        assert_eq!(starter_apps(&apps), vec!["Slack", "Safari", "Hidden"]);
+    }
+}
