@@ -1,0 +1,18 @@
+[tools]
+rust = { version = "1.99", targets = "aarch64-apple-darwin,x86_64-apple-darwin" }
+
+[tasks.dev]
+description = "Run Vitrail, rebuilding and restarting on save"
+run = "prism dev macos"
+
+[tasks.test]
+description = "Run the test suite"
+run = "cargo test --all-targets"
+
+[tasks.build]
+description = "Build the release Vitrail.app"
+run = "prism build macos --release"
+
+[tasks.clean]
+description = "Remove build outputs (target/, dist/)"
+run = "cargo clean && rm -rf dist .prism-data"

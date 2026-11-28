@@ -1,5 +1,6 @@
-.build/
-.swiftpm/
-Package.resolved
+/target
+/dist
+.prism-data/
 .DS_Store
-dist/
+*.dmg
+*.profraw
