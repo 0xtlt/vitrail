@@ -166,6 +166,12 @@ pub struct RootView {
     pub(crate) toast: Option<UiToast>,
     next_toast: u64,
     pub(crate) stage_size: (f32, f32),
+    /// The studio body's visible height: its content is at least this
+    /// tall, so the canvas grows into the window and only scrolls when the
+    /// window is shorter than the studio's minimum.
+    pub(crate) studio_body_h: f32,
+    /// The selected display setup's name is being edited in the strip.
+    pub(crate) variant_rename: bool,
     pub(crate) drag: Option<CanvasDrag>,
     /// The raw text of the numeric field being typed in.
     pub(crate) field_edit: Option<(Field, String)>,
@@ -194,6 +200,8 @@ impl RootView {
             toast: None,
             next_toast: 1,
             stage_size: DEFAULT_STAGE,
+            studio_body_h: 0.,
+            variant_rename: false,
             drag: None,
             field_edit: None,
             text_focus: false,
@@ -604,15 +612,56 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn bridge(config_text: Option<&str>) -> AppBridge {
-        let mut load = Config::load_or_default(
-            Path::new("/nonexistent/vitrail/config.toml"),
-            &macbook_setup(),
-        );
+        bridge_on(config_text, macbook_setup())
+    }
+
+    fn bridge_on(config_text: Option<&str>, setup: crate::config::DisplaySetup) -> AppBridge {
+        let mut load =
+            Config::load_or_default(Path::new("/nonexistent/vitrail/config.toml"), &setup);
         if let Some(text) = config_text {
-            load.config = Config::parse(text, &macbook_setup());
+            load.config = Config::parse(text, &setup);
             load.existed = true;
         }
-        AppBridge::new(AppState::from_load(load, macbook_setup()))
+        AppBridge::new(AppState::from_load(load, setup))
+    }
+
+    thread_local! {
+        static VIEW: std::cell::RefCell<Option<Entity<RootView>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Boots the view, prepared by `prepare`, at `size`; keeps its entity
+    /// for [`view`].
+    fn boot_with(
+        bridge: AppBridge,
+        size: (f32, f32),
+        prepare: impl Fn(&mut RootView) + Send + Sync + 'static,
+    ) -> (prism::Runtime, Vec<prism::Patch>) {
+        let init: prism::AppInit = Arc::new(move |cx: &mut App| {
+            let view = root(cx, bridge.clone());
+            view.update(cx, |v, _| prepare(v));
+            VIEW.with(|slot| *slot.borrow_mut() = Some(view));
+            cx.set_root(view);
+        });
+        let mut rt = prism::Runtime::new(&init);
+        let mut patches = rt.set_viewport(size.0, size.1);
+        patches.extend(rt.render());
+        (rt, patches)
+    }
+
+    /// Reads the booted view.
+    fn view<R>(rt: &prism::Runtime, f: impl FnOnce(&RootView) -> R) -> R {
+        let entity = VIEW.with(|slot| *slot.borrow()).expect("booted");
+        f(entity.read(&rt.app))
+    }
+
+    fn click(rt: &mut prism::Runtime, name: &str) -> Vec<prism::Patch> {
+        let id = rt
+            .node_named(name)
+            .unwrap_or_else(|| panic!("no node {name:?}"));
+        let mut patches = rt.dispatch(prism::UiEvent::Click(id));
+        patches.extend(rt.render());
+        patches
     }
 
     /// Boots the view in a headless Prism runtime and renders it.
@@ -746,5 +795,295 @@ mod tests {
             patches.extend(rt.render());
             assert!(!patches.is_empty(), "{step:?}");
         }
+    }
+
+    #[test]
+    fn the_sidebar_lists_every_layout_with_its_shortcut() {
+        let (_, patches) = boot(bridge(Some(EXAMPLE)));
+        let texts = texts(&patches);
+        for expected in [
+            "Layouts",
+            "perso",
+            "work",
+            "⌥1",
+            "⌥2",
+            "Shortcuts",
+            "General",
+        ] {
+            assert!(texts.iter().any(|t| t == expected), "missing {expected:?}");
+        }
+        // The old stacked metadata cards are gone.
+        for gone in ["Setup name", "Display setup", "Arrangement", "Window title"] {
+            assert!(!texts.iter().any(|t| t == gone), "{gone:?} still shown");
+        }
+    }
+
+    #[test]
+    fn clicking_a_sidebar_row_switches_layout_and_pane() {
+        let (mut rt, _) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |v| {
+            v.pane = Pane::General;
+            v.variant_rename = true;
+        });
+        let patches = click(&mut rt, "sidebar-layout-1");
+        view(&rt, |v| {
+            assert_eq!(v.pane, Pane::Layouts);
+            assert_eq!(v.editor.layout, 1);
+            assert_eq!(v.editor.current_layout().unwrap().name, "work");
+            assert!(!v.variant_rename);
+        });
+        // The studio header now holds the layout's name.
+        assert!(texts(&patches).iter().any(|t| t == "work"));
+        assert!(rt.node_named("studio-header").is_some());
+    }
+
+    #[test]
+    fn the_studio_header_shows_apply_then_save_when_dirty() {
+        let (_, patches) = boot(bridge(Some(EXAMPLE)));
+        let texts = texts(&patches);
+        assert!(texts.iter().any(|t| t == "Apply"));
+        assert!(!texts.iter().any(|t| t == "Save"), "clean: no Save");
+        let (_, patches) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |v| {
+            v.editor.rename_layout("home");
+        });
+        let texts = super::tests::texts(&patches);
+        for expected in ["home", "Apply", "Save", "Revert"] {
+            assert!(texts.iter().any(|t| t == expected), "missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_canvas_offers_quick_starts_that_fill_it() {
+        let (mut rt, patches) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |v| {
+            v.add_layout();
+        });
+        let texts = texts(&patches);
+        for expected in [
+            "No windows in this arrangement",
+            "Add Window",
+            "50 / 50 Split",
+            "40 / 60 Focus",
+            "3 Columns",
+        ] {
+            assert!(texts.iter().any(|t| t == expected), "missing {expected:?}");
+        }
+        let patches = click(&mut rt, "quick-start-2");
+        view(&rt, |v| {
+            let windows = &v.editor.current_variant().unwrap().windows;
+            assert_eq!(windows.len(), 3);
+            assert_eq!((windows[2].x, windows[2].width), (66.67, 33.33));
+            assert!(v.is_dirty());
+        });
+        let texts = super::tests::texts(&patches);
+        assert!(texts.iter().any(|t| t == "33.34×100%"), "chips: {texts:?}");
+        assert!(rt.node_named("empty-arrangement").is_none());
+    }
+
+    #[test]
+    fn window_chips_select_and_the_compact_inspector_edits() {
+        let (rt, patches) = boot(bridge(Some(EXAMPLE)));
+        let texts = texts(&patches);
+        assert!(texts.iter().any(|t| t == "50×100%"), "chips: {texts:?}");
+        assert!(rt.node_named("window-chips").is_some());
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("Click a tile on the canvas")),
+            "the one-line hint shows without a selection"
+        );
+        let (_, patches) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |v| {
+            v.editor.select_window(Some(1));
+        });
+        let texts = super::tests::texts(&patches);
+        for expected in ["App", "Pick", "Title", "X", "Y", "W", "H"] {
+            assert!(texts.iter().any(|t| t == expected), "missing {expected:?}");
+        }
+        assert!(
+            !texts.iter().any(|t| t == "Screen"),
+            "one display: no picker"
+        );
+    }
+
+    #[test]
+    fn a_new_display_setup_offers_to_add_or_copy_and_a_screen_picker() {
+        let desk = crate::config::tests::desk_setup();
+        let (_, patches) = boot_with(bridge_on(Some(EXAMPLE), desk.clone()), WINDOW_SIZE, |v| {
+            let setup = v.setup();
+            v.editor.select_layout(1, &setup);
+        });
+        let texts = texts(&patches);
+        assert!(texts.iter().any(|t| t == "Add Current Setup"));
+        assert!(texts.iter().any(|t| t == "Copy to Current"));
+        let (_, patches) = boot_with(bridge_on(Some(EXAMPLE), desk), WINDOW_SIZE, |v| {
+            v.editor.select_window(Some(0));
+        });
+        let texts = super::tests::texts(&patches);
+        assert!(texts.iter().any(|t| t == "Screen"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Add Current Setup"));
+    }
+
+    // MARK: Layout (laid out by Prism's flexbox renderer)
+
+    /// Widgets that measure text at ~6.5 pt per character on 16 pt lines.
+    #[derive(Default)]
+    struct Measured {
+        texts: std::collections::HashMap<prism::NodeId, String>,
+    }
+
+    impl prism_native::Widgets for Measured {
+        type View = prism::NodeId;
+        fn create(&mut self, id: prism::NodeId, _: prism::NodeKind) -> prism::NodeId {
+            id
+        }
+        fn set_style(&mut self, _: &prism::NodeId, _: &prism::Style) {}
+        fn set_text(&mut self, v: &prism::NodeId, t: &str) {
+            self.texts.insert(*v, t.into());
+        }
+        fn set_placeholder(&mut self, _: &prism::NodeId, _: &str) {}
+        fn set_clickable(&mut self, _: &prism::NodeId, _: bool) {}
+        fn set_children(&mut self, _: &prism::NodeId, _: &[prism::NodeId]) {}
+        fn set_root(&mut self, _: &prism::NodeId) {}
+        fn destroy(&mut self, _: &prism::NodeId) {}
+        fn measure(&mut self, v: &prism::NodeId, max_width: Option<f32>) -> (f32, f32) {
+            let natural = match self.texts.get(v) {
+                Some(t) if !t.is_empty() => t.chars().count() as f32 * 6.5,
+                _ => 40.,
+            };
+            match max_width {
+                Some(w) if w > 0. && w < natural => (w, 16. * (natural / w).ceil()),
+                _ => (natural, 16.),
+            }
+        }
+        fn set_frame(&mut self, _: &prism::NodeId, _: f32, _: f32, _: f32, _: f32) {}
+        fn screen_viewport(
+            &mut self,
+            _: &prism::NodeId,
+            _: &prism::NodeId,
+        ) -> prism_native::Viewport {
+            prism_native::Viewport::default()
+        }
+        fn set_accessibility(&mut self, _: &prism::NodeId, _: &prism::Accessibility) {}
+        fn set_value(&mut self, _: &prism::NodeId, _: f64) {}
+    }
+
+    /// Lays the window out at `size` (layout events delivered until it
+    /// settles) and returns the window frames of the studio's parts.
+    fn studio_frames(
+        bridge: AppBridge,
+        size: (f32, f32),
+        prepare: impl Fn(&mut RootView) + Send + Sync + 'static,
+    ) -> std::collections::HashMap<&'static str, prism::Rect> {
+        use prism::Backend;
+        let (mut rt, patches) = boot_with(bridge, size, prepare);
+        let mut renderer = prism_native::NativeRenderer::new(Measured::default());
+        renderer.apply(&patches);
+        let names = [
+            "studio-viewport",
+            "studio-body",
+            "studio-header",
+            "studio-actions",
+            "variant-strip",
+            "layout-stage",
+            "studio-inspector",
+            "frame-fields",
+            "remove-window",
+        ];
+        let mut frames = std::collections::HashMap::new();
+        for _ in 0..6 {
+            renderer.layout(size.0, size.1, prism_native::Insets::default());
+            let changes = renderer.take_layout_changes();
+            if changes.is_empty() {
+                break;
+            }
+            let mut patches = Vec::new();
+            for (id, frame) in changes {
+                if let Some(name) = names.iter().find(|n| rt.node_named(n) == Some(id)) {
+                    frames.insert(*name, frame);
+                }
+                patches.extend(rt.dispatch(prism::UiEvent::Layout(id, frame)));
+            }
+            patches.extend(rt.render());
+            renderer.apply(&patches);
+        }
+        frames
+    }
+
+    #[test]
+    fn the_whole_studio_fits_above_the_fold() {
+        type Prepare = fn(&mut RootView);
+        let scenarios: [(&str, Prepare); 3] = [
+            ("window selected", |v| v.editor.select_window(Some(0))),
+            ("no selection", |_| {}),
+            ("empty arrangement", |v| v.add_layout()),
+        ];
+        for size in [WINDOW_SIZE, WINDOW_MIN_SIZE] {
+            for desk in [false, true] {
+                for (name, prepare) in scenarios {
+                    let setup = if desk {
+                        crate::config::tests::desk_setup()
+                    } else {
+                        macbook_setup()
+                    };
+                    let f = studio_frames(bridge_on(Some(EXAMPLE), setup), size, prepare);
+                    let ctx = format!("{name} at {size:?} (desk: {desk}): {f:?}");
+                    if std::env::var_os("VITRAIL_PRINT_FRAMES").is_some() {
+                        eprintln!("{ctx}");
+                    }
+                    let viewport = f["studio-viewport"];
+                    let body = f["studio-body"];
+                    let stage = f["layout-stage"];
+                    assert!(
+                        body.height <= viewport.height + 0.5,
+                        "the body scrolls: {ctx}"
+                    );
+                    assert!(
+                        stage.height >= canvas::STAGE_MIN_H - 0.5,
+                        "canvas too short: {ctx}"
+                    );
+                    assert!(stage.y < 140., "canvas below the fold: {ctx}");
+                    assert!(stage.y + stage.height <= size.1, "{ctx}");
+                    let right = |r: prism::Rect| r.x + r.width;
+                    let (header, actions) = (f["studio-header"], f["studio-actions"]);
+                    assert!(
+                        right(actions) <= right(header) + 0.5,
+                        "header overflows: {ctx}"
+                    );
+                    let strip = f["variant-strip"];
+                    assert!(strip.width <= stage.width + 0.5, "strip overflows: {ctx}");
+                    if let Some(inspector) = f.get("studio-inspector") {
+                        assert!(
+                            inspector.y + inspector.height <= viewport.y + viewport.height + 0.5,
+                            "inspector cut off: {ctx}"
+                        );
+                        for part in ["frame-fields", "remove-window"] {
+                            if let Some(r) = f.get(part) {
+                                assert!(
+                                    right(*r) <= right(*inspector) - 11.5,
+                                    "{part} overflows the inspector: {ctx}"
+                                );
+                            }
+                        }
+                        if name == "window selected" {
+                            assert!(f.contains_key("frame-fields"), "{ctx}");
+                        }
+                    } else {
+                        assert_eq!(name, "empty arrangement", "{ctx}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_canvas_tracks_its_measured_size() {
+        let (mut rt, _) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |_| {});
+        let id = rt.node_named("layout-stage").expect("stage");
+        let frame = prism::Rect::new(0., 0., 640., 333.);
+        rt.dispatch(prism::UiEvent::Layout(id, frame));
+        rt.render();
+        view(&rt, |v| {
+            assert_eq!(v.stage_size, (640., 333.));
+            let boxes = v.canvas_boxes();
+            assert!(boxes[0].bezel.y + boxes[0].bezel.h <= 333.);
+        });
     }
 }

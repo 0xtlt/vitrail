@@ -491,15 +491,11 @@ impl StarterPreset {
         }
     }
 
-    /// A config with this preset's layout (hotkey `alt+1`) for `setup`.
-    /// Tiles are filled with `apps` in order (duplicates and blanks skipped),
-    /// then [`FALLBACK_APPS`](Self::FALLBACK_APPS).
-    pub fn build(&self, setup: &DisplaySetup, apps: &[String]) -> Config {
+    /// This preset's tiles as window rules, filled with `apps` in order
+    /// (duplicates and blanks skipped), then
+    /// [`FALLBACK_APPS`](Self::FALLBACK_APPS).
+    pub fn windows(&self, apps: &[String]) -> Vec<WindowRule> {
         let tiles = self.tiles();
-        if tiles.is_empty() {
-            return Config::default();
-        }
-
         let mut names: Vec<String> = Vec::with_capacity(tiles.len());
         let candidates = apps
             .iter()
@@ -513,12 +509,21 @@ impl StarterPreset {
                 names.push(name);
             }
         }
-
-        let windows = tiles
+        tiles
             .iter()
             .zip(names)
             .map(|(&(x, y, w, h), app)| WindowRule::new(app, x, y, w, h))
-            .collect();
+            .collect()
+    }
+
+    /// A config with this preset's layout (hotkey `alt+1`) for `setup`.
+    /// Tiles are filled with `apps` in order (duplicates and blanks skipped),
+    /// then [`FALLBACK_APPS`](Self::FALLBACK_APPS).
+    pub fn build(&self, setup: &DisplaySetup, apps: &[String]) -> Config {
+        if self.tiles().is_empty() {
+            return Config::default();
+        }
+        let windows = self.windows(apps);
 
         Config {
             layouts: vec![Layout {

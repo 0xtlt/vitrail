@@ -13,12 +13,13 @@ use crate::geometry::{self, Rect};
 
 use super::RootView;
 use super::editor::{MIN_TILE, SNAP, clamp_rule, geometry_label, snap};
-use super::tokens::{RADIUS_MD, RADIUS_SM, S2, S4, S6, TEXT_XS, color, tile_hue};
+use super::tokens::{RADIUS_MD, RADIUS_SM, S2, S4, S6, S12, TEXT_XS, color, tile_hue};
 
-/// The stage's height (its width follows the pane).
-pub const STAGE_H: f32 = 300.0;
-/// Before the first layout pass reports the real width.
-pub const DEFAULT_STAGE: (f32, f32) = (656.0, STAGE_H);
+/// The stage never gets shorter than this; it grows with the window (its
+/// real size comes from `on_layout`).
+pub const STAGE_MIN_H: f32 = 220.0;
+/// Before the first layout pass reports the real size.
+pub const DEFAULT_STAGE: (f32, f32) = (600.0, 300.0);
 const STAGE_PAD: f32 = 24.0;
 const CAPTION_H: f32 = 22.0;
 /// Visual gap between neighbouring displays.
@@ -439,8 +440,10 @@ impl RootView {
 
 // MARK: - Views
 
-/// The stage with every display and tile of the selected variant.
-pub fn canvas(v: &RootView, cx: &mut Context<RootView>) -> Div {
+/// The stage with every display and tile of the selected variant. It fills
+/// the height its parent gives it (at least [`STAGE_MIN_H`]); an empty
+/// variant shows `empty` (the quick-start prompt) over the displays.
+pub fn canvas(v: &RootView, cx: &mut Context<RootView>, empty: Option<Div>) -> Div {
     let boxes = v.canvas_boxes();
     let spacing = v.editor.draft.spacing;
     let windows: Vec<WindowRule> = v
@@ -453,7 +456,8 @@ pub fn canvas(v: &RootView, cx: &mut Context<RootView>) -> Div {
     let mut stage = div()
         .id("layout-stage")
         .w_full()
-        .h(STAGE_H)
+        .flex_1()
+        .min_h(STAGE_MIN_H)
         .rounded(RADIUS_MD + 2.)
         .bg(color::stage())
         .border(1.)
@@ -513,18 +517,31 @@ pub fn canvas(v: &RootView, cx: &mut Context<RootView>) -> Div {
     }
 
     if windows.is_empty() {
+        if let Some(prompt) = empty {
+            stage = stage.child(
+                div()
+                    .key("empty-prompt")
+                    .absolute()
+                    .inset(0.)
+                    .items_center()
+                    .justify_center()
+                    .px(S12)
+                    .child(prompt),
+            );
+        }
+    } else {
         stage = stage.child(
             div()
+                .key("stage-hint")
                 .absolute()
-                .inset(0.)
-                .items_center()
-                .justify_center()
+                .right(S12)
+                .bottom(S6)
                 .hit_test(false)
                 .child(
-                    text("No windows yet. Add one below.")
-                        .text_size(TEXT_XS + 1.)
-                        .medium()
-                        .text_color(color::stage_text()),
+                    text("Drag to move · Handles resize · 5% snap")
+                        .text_size(TEXT_XS - 1.)
+                        .text_color(color::stage_text_faint())
+                        .nowrap(),
                 ),
         );
     }
@@ -775,6 +792,7 @@ mod tests {
     #[test]
     fn an_empty_setup_still_draws_one_display() {
         let boxes = display_boxes(&DisplaySetup::default(), DEFAULT_STAGE);
+        assert!(DEFAULT_STAGE.1 >= STAGE_MIN_H);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].real, FALLBACK_DISPLAY);
     }

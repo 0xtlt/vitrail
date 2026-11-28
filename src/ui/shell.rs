@@ -1,10 +1,13 @@
-//! The window shell: a deep-background sidebar (navigation + a quiet
-//! status footer) and the raised, rounded content panel (sticky pane
-//! header, optional warning banner, scrolling body, floating toast).
+//! The window shell: a master-detail sidebar (the layouts, then the
+//! Shortcuts and General panes, then a quiet status footer) and the raised,
+//! rounded content panel (sticky header, optional warning banner, body,
+//! floating toast).
 
 use prism::Div;
 use prism::prelude::*;
 
+use crate::config::Layout;
+use crate::hotkeys_parse;
 use crate::state::PlatformCommand;
 use crate::updater::CURRENT_VERSION;
 
@@ -16,12 +19,22 @@ use super::tokens::{
 };
 use super::{Pane, RootView, ToastTone, general_pane, layouts_pane, shortcuts_pane};
 
+/// Height of a layout row in the sidebar.
+pub const SIDEBAR_ROW_H: f32 = 28.0;
+
 /// The left sidebar. `custom_chrome`: the traffic lights sit over it, so
 /// its content starts below them.
 pub fn sidebar(v: &RootView, custom_chrome: bool, cx: &mut Context<RootView>) -> Div {
     let top = if custom_chrome { METRICS.header_h } else { S12 };
-    let mut nav = div().gap(S4).px(S12);
-    for pane in Pane::ALL {
+    let mut rows = div().gap(S2).px(S12).pb(S8);
+    if v.editor.draft.layouts.is_empty() {
+        rows = rows.child(new_layout_row(cx));
+    }
+    for (i, layout) in v.editor.draft.layouts.iter().enumerate() {
+        rows = rows.child(layout_row(v, i, layout, cx));
+    }
+    let mut nav = div().gap(S2).px(S12).py(S8);
+    for pane in [Pane::Shortcuts, Pane::General] {
         nav = nav.child(nav_item(pane, v.pane == pane, cx));
     }
     div()
@@ -30,9 +43,151 @@ pub fn sidebar(v: &RootView, custom_chrome: bool, cx: &mut Context<RootView>) ->
         .pt(top)
         .window_drag()
         .accessibility_role(Role::Navigation)
-        .child(nav)
-        .child(div().flex_1())
-        .child(sidebar_footer(v, cx))
+        .child(layouts_label(cx))
+        .child(
+            scroll()
+                .scrollbar(Scrollbar::Overlay)
+                .min_h(SIDEBAR_ROW_H)
+                .child(rows),
+        )
+        .child(div().h(1.).mx(S20).bg(color::border_weak()).flex_shrink_0())
+        .child(nav.flex_shrink_0())
+        .child(sidebar_footer(v, cx).flex_shrink_0())
+}
+
+/// « Layouts » with a `+` that adds one.
+fn layouts_label(cx: &mut Context<RootView>) -> Div {
+    div()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .h(24.)
+        .pl(S20)
+        .pr(S12)
+        .flex_shrink_0()
+        .child(
+            text("Layouts")
+                .text_size(TEXT_XS)
+                .semibold()
+                .text_color(color::text_faint())
+                .heading(2),
+        )
+        .child(
+            div()
+                .w(20.)
+                .h(20.)
+                .rounded(RADIUS_SM)
+                .items_center()
+                .justify_center()
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(color::nav_hover()))
+                .active(|s| s.opacity(0.7))
+                .child(icon_sized(Icon::Plus, 13., color::text_muted()))
+                .tooltip("New layout")
+                .accessibility_role(Role::Button)
+                .accessibility_label("New layout")
+                .on_click(cx.listener(|this: &mut RootView, _: &ClickEvent, _| this.add_layout())),
+        )
+}
+
+/// One layout: a dot (green when it has an arrangement for the connected
+/// displays), its name and its shortcut.
+fn layout_row(v: &RootView, i: usize, layout: &Layout, cx: &mut Context<RootView>) -> Div {
+    let active = v.pane == Pane::Layouts && v.editor.layout == i;
+    let here = layout
+        .matching_variant(&v.state.status.current_setup)
+        .is_some();
+    let name = if layout.name.is_empty() {
+        "Untitled".to_string()
+    } else {
+        layout.name.clone()
+    };
+    let legend = if layout.hotkey.is_empty() {
+        String::new()
+    } else {
+        hotkeys_parse::format_display(&layout.hotkey)
+    };
+    div()
+        .id(format!("sidebar-layout-{i}"))
+        .key(format!("layout-row-{i}"))
+        .flex_row()
+        .items_center()
+        .gap(S8)
+        .h(SIDEBAR_ROW_H)
+        .px(S8)
+        .rounded(RADIUS_SM + 2.)
+        .cursor(Cursor::Pointer)
+        .when(active, |d| d.bg(color::nav_active()))
+        .when(!active, |d| d.hover(|s| s.bg(color::nav_hover())))
+        .child(
+            div()
+                .w(7.)
+                .h(7.)
+                .rounded(3.5)
+                .flex_shrink_0()
+                .bg(if here {
+                    color::success()
+                } else {
+                    color::border_muted()
+                })
+                .tooltip(if here {
+                    "Ready for the connected displays"
+                } else {
+                    "No arrangement for the connected displays"
+                }),
+        )
+        .child(
+            text(name.clone())
+                .text_size(TEXT_MD)
+                .when(active, |t| t.medium())
+                .text_color(if active {
+                    color::text_base()
+                } else {
+                    color::text_muted()
+                })
+                .flex_1()
+                .min_w(0.)
+                .truncate(),
+        )
+        .when(!legend.is_empty(), |d| {
+            d.child(
+                text(legend.clone())
+                    .text_size(TEXT_XS)
+                    .tabular_nums()
+                    .text_color(color::text_faint())
+                    .nowrap()
+                    .flex_shrink_0(),
+            )
+        })
+        .on_click(cx.listener(move |this: &mut RootView, _: &ClickEvent, _| this.select_layout(i)))
+        .accessibility_role(Role::Tab)
+        .accessibility_label(if legend.is_empty() {
+            name
+        } else {
+            format!("{name}, {legend}")
+        })
+        .accessibility_selected(active)
+}
+
+fn new_layout_row(cx: &mut Context<RootView>) -> Div {
+    div()
+        .flex_row()
+        .items_center()
+        .gap(S8)
+        .h(SIDEBAR_ROW_H)
+        .px(S8)
+        .rounded(RADIUS_SM + 2.)
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(color::nav_hover()))
+        .child(icon_sized(Icon::Plus, 13., color::text_faint()))
+        .child(
+            text("New Layout")
+                .text_size(TEXT_MD)
+                .text_color(color::text_faint()),
+        )
+        .accessibility_role(Role::Button)
+        .accessibility_label("New Layout")
+        .on_click(cx.listener(|this: &mut RootView, _: &ClickEvent, _| this.add_layout()))
 }
 
 fn nav_item(pane: Pane, active: bool, cx: &mut Context<RootView>) -> Div {
@@ -80,6 +235,7 @@ fn sidebar_footer(v: &RootView, cx: &mut Context<RootView>) -> Div {
     let homebrew = v.state.status.is_homebrew;
     div()
         .px(S20)
+        .pt(S4)
         .pb(S16)
         .gap(S6)
         .when_some(update, |d, release| {
@@ -137,12 +293,37 @@ fn sidebar_footer(v: &RootView, cx: &mut Context<RootView>) -> Div {
 /// The raised content panel.
 pub fn content_panel(v: &RootView, cx: &mut Context<RootView>) -> Div {
     let inset = METRICS.panel_inset;
-    let body = match v.pane {
-        Pane::Layouts => layouts_pane::render(v, cx),
-        Pane::Shortcuts => shortcuts_pane::render(v, cx),
-        Pane::General => general_pane::render(v, cx),
+    let studio = v.pane == Pane::Layouts;
+    let header = if studio && v.editor.current_layout().is_some() {
+        layouts_pane::studio_header(v, cx)
+    } else {
+        pane_header(v, cx)
     };
-    let wide = v.pane == Pane::Layouts;
+    let body = if studio {
+        studio_body(v, cx)
+    } else {
+        let content = match v.pane {
+            Pane::Shortcuts => shortcuts_pane::render(v, cx),
+            _ => general_pane::render(v, cx),
+        };
+        div().flex_1().min_h(0.).child(
+            scroll().child(
+                div()
+                    .w_full()
+                    .items_center()
+                    .pt(METRICS.section_gap)
+                    .pb(METRICS.section_gap * 2.)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(METRICS.content_max)
+                            .px(METRICS.card_edge)
+                            .gap(METRICS.section_gap)
+                            .child(content),
+                    ),
+            ),
+        )
+    };
     div()
         .flex_1()
         .min_w(0.)
@@ -159,32 +340,35 @@ pub fn content_panel(v: &RootView, cx: &mut Context<RootView>) -> Div {
                 .border_color(color::border_weak())
                 .shadow(Shadow::new(0., 1., 3., color::shadow_soft()))
                 .clip()
-                .child(pane_header(v, cx))
+                .child(header)
                 .when_some(v.state.status.parse_warning.clone(), |d, warning| {
                     d.child(warning_banner(warning, cx))
                 })
-                .child(
-                    scroll().child(
-                        div()
-                            .w_full()
-                            .items_center()
-                            .pt(METRICS.section_gap)
-                            .pb(METRICS.section_gap * 2.)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(if wide {
-                                        METRICS.content_max + 160.
-                                    } else {
-                                        METRICS.content_max
-                                    })
-                                    .px(METRICS.card_edge)
-                                    .gap(METRICS.section_gap)
-                                    .child(body),
-                            ),
-                    ),
-                )
+                .child(body)
                 .when_some(v.toast.clone(), |d, toast| d.child(toast_view(toast))),
+        )
+}
+
+/// The layout studio's body: as tall as the panel leaves (so the canvas
+/// grows with the window), scrolling only below the studio's minimum.
+fn studio_body(v: &RootView, cx: &mut Context<RootView>) -> Div {
+    div()
+        .id("studio-viewport")
+        .flex_1()
+        .min_h(0.)
+        .on_layout(cx.listener(|this: &mut RootView, e: &LayoutEvent, _| {
+            let h = e.frame.height;
+            if (h - this.studio_body_h).abs() > 0.5 {
+                this.studio_body_h = h;
+            }
+        }))
+        .child(
+            scroll().scrollbar(Scrollbar::Overlay).child(
+                div()
+                    .w_full()
+                    .min_h(v.studio_body_h)
+                    .child(layouts_pane::render(v, cx)),
+            ),
         )
 }
 

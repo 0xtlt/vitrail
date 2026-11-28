@@ -30,6 +30,7 @@ pub enum Icon {
     Keyboard,
     Copy,
     Download,
+    Pencil,
 }
 
 impl Icon {
@@ -85,6 +86,9 @@ impl Icon {
                 r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>"#
             }
             Icon::Download => r#"<path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/>"#,
+            Icon::Pencil => {
+                r#"<path d="M10.5 3l2.5 2.5L6 12.5l-3.2.7.7-3.2L10.5 3ZM9 4.5L11.5 7"/>"#
+            }
         }
     }
 
@@ -140,6 +144,7 @@ mod tests {
             Icon::Keyboard,
             Icon::Copy,
             Icon::Download,
+            Icon::Pencil,
         ] {
             assert!(
                 prism::svg::parse(&icon.markup()).is_some(),

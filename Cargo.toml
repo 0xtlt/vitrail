@@ -35,6 +35,11 @@ objc2-quartz-core = "0.3"
 objc2-application-services = "0.3"
 objc2-service-management = "0.3"
 
+[dev-dependencies]
+# Prism's own flexbox renderer (already in the tree through `prismsdk`): lets
+# the UI tests lay the window out headlessly and check what fits.
+prism-native = { package = "prismsdk-native", version = "0.7.1", default-features = false }
+
 [build-dependencies]
 prism-build = { package = "prismsdk-build", version = "0.7.1" }
 

@@ -2089,6 +2089,7 @@ dependencies = [
  "objc2-service-management",
  "prismsdk",
  "prismsdk-build",
+ "prismsdk-native",
  "serde",
  "serde_json",
 ]

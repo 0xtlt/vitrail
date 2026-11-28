@@ -60,28 +60,33 @@ pub fn next_free_hotkey(config: &Config) -> String {
 pub enum Placement {
     LeftHalf,
     RightHalf,
+    TopHalf,
+    BottomHalf,
     Full,
+    LeftThird,
+    CenterThird,
+    RightThird,
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
-    LeftThird,
-    CenterThird,
-    RightThird,
 }
 
 impl Placement {
-    pub const ALL: [Placement; 10] = [
+    /// In the inspector's order: halves, full, thirds, quarters.
+    pub const ALL: [Placement; 12] = [
         Placement::LeftHalf,
         Placement::RightHalf,
+        Placement::TopHalf,
+        Placement::BottomHalf,
         Placement::Full,
+        Placement::LeftThird,
+        Placement::CenterThird,
+        Placement::RightThird,
         Placement::TopLeft,
         Placement::TopRight,
         Placement::BottomLeft,
         Placement::BottomRight,
-        Placement::LeftThird,
-        Placement::CenterThird,
-        Placement::RightThird,
     ];
 
     /// `(x, y, width, height)` in percent.
@@ -89,49 +94,59 @@ impl Placement {
         match self {
             Placement::LeftHalf => (0.0, 0.0, 50.0, 100.0),
             Placement::RightHalf => (50.0, 0.0, 50.0, 100.0),
+            Placement::TopHalf => (0.0, 0.0, 100.0, 50.0),
+            Placement::BottomHalf => (0.0, 50.0, 100.0, 50.0),
             Placement::Full => (0.0, 0.0, 100.0, 100.0),
+            Placement::LeftThird => (0.0, 0.0, 33.33, 100.0),
+            Placement::CenterThird => (33.33, 0.0, 33.34, 100.0),
+            Placement::RightThird => (66.67, 0.0, 33.33, 100.0),
             Placement::TopLeft => (0.0, 0.0, 50.0, 50.0),
             Placement::TopRight => (50.0, 0.0, 50.0, 50.0),
             Placement::BottomLeft => (0.0, 50.0, 50.0, 50.0),
             Placement::BottomRight => (50.0, 50.0, 50.0, 50.0),
-            Placement::LeftThird => (0.0, 0.0, 33.33, 100.0),
-            Placement::CenterThird => (33.33, 0.0, 33.34, 100.0),
-            Placement::RightThird => (66.67, 0.0, 33.33, 100.0),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Placement::LeftHalf => "Left 50%",
-            Placement::RightHalf => "Right 50%",
-            Placement::Full => "Full",
-            Placement::TopLeft => "Top Left",
-            Placement::TopRight => "Top Right",
-            Placement::BottomLeft => "Bottom Left",
-            Placement::BottomRight => "Bottom Right",
+            Placement::LeftHalf => "Left Half",
+            Placement::RightHalf => "Right Half",
+            Placement::TopHalf => "Top Half",
+            Placement::BottomHalf => "Bottom Half",
+            Placement::Full => "Full Screen",
             Placement::LeftThird => "Left Third",
             Placement::CenterThird => "Center Third",
             Placement::RightThird => "Right Third",
+            Placement::TopLeft => "Top Left Quarter",
+            Placement::TopRight => "Top Right Quarter",
+            Placement::BottomLeft => "Bottom Left Quarter",
+            Placement::BottomRight => "Bottom Right Quarter",
         }
     }
 }
 
+/// Percent as the config keeps it (`50`, `33.33`).
+fn percent(v: f64) -> String {
+    let r = round2(v);
+    if r.fract() == 0.0 {
+        format!("{}", r as i64)
+    } else {
+        format!("{r}")
+    }
+}
+
+/// A tile's size: `50×100%`.
+pub fn size_label(rule: &WindowRule) -> String {
+    format!("{}×{}%", percent(rule.width), percent(rule.height))
+}
+
 /// A geometry badge: `0, 0 · 50×100%`.
 pub fn geometry_label(rule: &WindowRule) -> String {
-    let n = |v: f64| {
-        let r = round2(v);
-        if r.fract() == 0.0 {
-            format!("{}", r as i64)
-        } else {
-            format!("{r}")
-        }
-    };
     format!(
-        "{}, {} · {}×{}%",
-        n(rule.x),
-        n(rule.y),
-        n(rule.width),
-        n(rule.height)
+        "{}, {} · {}",
+        percent(rule.x),
+        percent(rule.y),
+        size_label(rule)
     )
 }
 
@@ -402,6 +417,18 @@ impl Editor {
         let index = variant.windows.len() - 1;
         self.window = Some(index);
         Some(index)
+    }
+
+    /// Replaces the selected variant's windows with `preset`'s tiles,
+    /// filled with `apps` (then common ones). Returns how many it placed.
+    pub fn fill_with_preset(&mut self, preset: StarterPreset, apps: &[String]) -> usize {
+        let Some(variant) = self.variant_mut() else {
+            return 0;
+        };
+        variant.windows = preset.windows(apps);
+        let count = variant.windows.len();
+        self.window = None;
+        count
     }
 
     pub fn delete_window(&mut self) {
@@ -708,6 +735,40 @@ mod tests {
         assert!(e.window.is_none());
         e.select_window(Some(9));
         assert!(e.window.is_none());
+    }
+
+    #[test]
+    fn presets_fill_an_empty_variant() {
+        let mut e = editor();
+        e.add_layout(&macbook_setup());
+        assert!(e.current_variant().unwrap().windows.is_empty());
+        let apps = vec!["Zed".to_string(), "Zed".to_string(), " ".to_string()];
+        assert_eq!(e.fill_with_preset(StarterPreset::ThreeColumns, &apps), 3);
+        let w = &e.current_variant().unwrap().windows;
+        assert_eq!(w[0], WindowRule::new("Zed", 0.0, 0.0, 33.33, 100.0));
+        assert_eq!(w[1].app, "Safari", "then the fallback apps");
+        assert_eq!((w[2].x, w[2].width), (66.67, 33.33));
+        assert_eq!(e.fill_with_preset(StarterPreset::Focus4060, &[]), 2);
+        let w = &e.current_variant().unwrap().windows;
+        assert_eq!((w[0].width, w[1].x, w[1].width), (40.0, 40.0, 60.0));
+        assert!(e.window.is_none());
+        assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn every_placement_is_on_screen_and_labelled() {
+        for p in Placement::ALL {
+            let (x, y, w, h) = p.rect();
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= 100.01 && y + h <= 100.01,
+                "{p:?}"
+            );
+            assert!(!p.label().is_empty());
+        }
+        assert_eq!(Placement::TopHalf.rect(), (0.0, 0.0, 100.0, 50.0));
+        assert_eq!(Placement::BottomHalf.rect(), (0.0, 50.0, 100.0, 50.0));
+        let rule = WindowRule::new("A", 33.33, 0.0, 33.34, 100.0);
+        assert_eq!(size_label(&rule), "33.34×100%");
     }
 
     #[test]
