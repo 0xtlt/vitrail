@@ -163,74 +163,43 @@ fn apply_rules(
     }
 
     if hide_others {
-        hide_unlisted(&running, &targets, &used);
+        hide_other_apps(&running, &targets);
     }
 }
 
-/// Hides every regular app not in `targets` and minimizes any extra unlisted
-/// standard windows (including windows of apps macOS refuses to hide, such as
-/// the last active app when applying an empty layout).
-fn hide_unlisted(
+/// Hides every regular app not in `targets` instantly (no Dock minimize / Genie
+/// animation). When `targets` is empty (an "Empty" desktop layout), Vitrail
+/// briefly takes activation with no visible window so macOS allows hiding even
+/// the previously frontmost app.
+fn hide_other_apps(
     running: &[(Retained<NSRunningApplication>, RunningAppInfo)],
     targets: &[Target],
-    used: &[CFRetained<AXUIElement>],
 ) {
     let keep: HashSet<i32> = targets.iter().map(|t| t.app.processIdentifier()).collect();
 
-    // 1. Hide every running regular app that is not part of the layout.
+    // When hiding every app (empty layout), macOS may refuse to hide the
+    // currently frontmost regular app unless another app is active first.
+    if keep.is_empty()
+        && let Some(mtm) = objc2::MainThreadMarker::new()
+    {
+        #[allow(deprecated)]
+        objc2_app_kit::NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    }
+
     for (app, _) in running {
         let pid = app.processIdentifier();
-        if keep.contains(&pid) {
+        if keep.contains(&pid) || app.isHidden() {
             continue;
         }
-        if !app.isHidden() {
-            let hid = app.hide();
-            if !hid || !app.isHidden() {
-                let ax_app = unsafe { AXUIElement::new_application(pid) };
-                let _ = unsafe { ax_app.set_messaging_timeout(0.5) };
-                set_bool(&ax_app, "AXHidden", true);
-                // macOS refuses to hide the sole remaining active app (e.g. an
-                // empty layout clearing the screen); minimize its windows instead.
-                if !app.isHidden() {
-                    minimize_windows(&ax_app, &[]);
-                }
-            }
+        // `NSRunningApplication::hide` is asynchronous: never poll `isHidden()`
+        // right after it, and never fall back to `AXMinimized` (which triggers
+        // macOS's slow Genie/Scale Dock animation).
+        if !app.hide() {
+            let ax_app = unsafe { AXUIElement::new_application(pid) };
+            let _ = unsafe { ax_app.set_messaging_timeout(0.5) };
+            set_bool(&ax_app, "AXHidden", true);
         }
     }
-
-    // 2. For apps that ARE in the layout, minimize any extra standard windows
-    // that were not matched by a rule (e.g. a second browser or terminal window).
-    let mut cleaned_apps: HashSet<i32> = HashSet::new();
-    for target in targets {
-        let pid = target.app.processIdentifier();
-        if cleaned_apps.insert(pid) {
-            minimize_windows(&target.app_element, used);
-        }
-    }
-}
-
-fn minimize_windows(app_element: &AXUIElement, keep_windows: &[CFRetained<AXUIElement>]) {
-    for window in windows(app_element) {
-        if keep_windows.iter().any(|u| **u == *window) {
-            continue;
-        }
-        if !is_standard_window(&window) || is_minimized(&window) {
-            continue;
-        }
-        set_bool(&window, "AXMinimized", true);
-    }
-}
-
-fn is_standard_window(window: &AXUIElement) -> bool {
-    if let Some(role) = copy_string(window, "AXRole")
-        && role != "AXWindow"
-    {
-        return false;
-    }
-    matches!(
-        copy_string(window, "AXSubrole").as_deref(),
-        Some("AXStandardWindow") | None
-    )
 }
 
 type Found = (

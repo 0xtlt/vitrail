@@ -707,6 +707,15 @@ fn apply_layout(engine: &mut Engine, index: usize, follow_up: bool) {
     if setup != state.status.current_setup {
         bridge.emit(PlatformEvent::DisplaysChanged(setup.clone()));
     }
+    let should_hide_self = state.config.hide_others
+        && layout.matching_variant(&setup).is_some_and(|v| {
+            !v.windows
+                .iter()
+                .any(|w| apps::normalize(&w.app) == "vitrail")
+        });
+    if should_hide_self && let Some(window) = engine.window.as_ref().filter(|w| w.isVisible()) {
+        hide_configurator(window);
+    }
     let report = window_manager::apply_layout(
         index,
         &layout,
@@ -714,17 +723,6 @@ fn apply_layout(engine: &mut Engine, index: usize, follow_up: bool) {
         state.config.spacing,
         state.config.hide_others,
     );
-    if state.config.hide_others
-        && report.variant_name.is_some()
-        && !layout.matching_variant(&setup).is_some_and(|v| {
-            v.windows
-                .iter()
-                .any(|w| apps::normalize(&w.app) == "vitrail")
-        })
-        && let Some(window) = engine.window.as_ref().filter(|w| w.isVisible())
-    {
-        hide_configurator(window);
-    }
     bridge.emit(PlatformEvent::LayoutApplied(report.clone()));
 
     // Apps that were just launched get their windows placed once they're up.
