@@ -552,6 +552,44 @@ mod tests {
     }
 
     #[test]
+    fn all_displays_fallback_gets_the_checkmark_when_active() {
+        use crate::config::tests::ALL_DISPLAYS;
+        let submenu_checks = |setup: crate::config::DisplaySetup| {
+            let config = Config::parse(ALL_DISPLAYS, &macbook_setup());
+            let state = AppState::from_load(
+                ConfigLoadResult {
+                    config,
+                    existed: true,
+                    path: "/tmp/c.toml".into(),
+                    parse_warning: None,
+                },
+                setup,
+            );
+            let menu = menu_model(&state, PermissionState::Granted);
+            let layout = items(&menu)[0].clone();
+            assert!(layout.enabled);
+            let apply = items(&layout.submenu)[0].title.clone();
+            let checked: Vec<(String, bool)> = items(&layout.submenu)[1..]
+                .iter()
+                .map(|i| (i.title.clone(), i.checked))
+                .collect();
+            (apply, checked)
+        };
+        let (apply, checked) = submenu_checks(macbook_setup());
+        assert_eq!(apply, "Apply “All displays”");
+        assert_eq!(
+            checked,
+            vec![("Desk".into(), false), ("All displays".into(), true)]
+        );
+        let (apply, checked) = submenu_checks(desk_setup());
+        assert_eq!(apply, "Apply “Desk”");
+        assert_eq!(
+            checked,
+            vec![("Desk".into(), true), ("All displays".into(), false)]
+        );
+    }
+
+    #[test]
     fn denied_accessibility_and_updates() {
         let mut state = state();
         state.status.update_available = Some(Release {

@@ -197,6 +197,21 @@ mod tests {
     }
 
     #[test]
+    fn all_displays_fallback_is_available_when_unplugged() {
+        use crate::config::tests::ALL_DISPLAYS;
+        let config = Config::parse(ALL_DISPLAYS, &macbook_setup());
+        let desk = HudSnapshot::from_config(&config, &desk_setup());
+        assert_eq!(desk.layouts[0].variant_name.as_deref(), Some("Desk"));
+        assert_eq!(desk.layouts[0].tiles[0].width, 70.0);
+        let laptop = HudSnapshot::from_config(&config, &macbook_setup());
+        let entry = &laptop.layouts[0];
+        assert!(entry.available);
+        assert_eq!(entry.variant_name.as_deref(), Some("All displays"));
+        assert_eq!(entry.tiles[0].width, 100.0);
+        assert_eq!(laptop.available_count(), 1);
+    }
+
+    #[test]
     fn tiles_scale_into_preview() {
         let tile = HudTileRect::from_rule(&WindowRule::new("A", 50.0, 0.0, 50.0, 100.0));
         assert_eq!(tile.scaled(200.0, 100.0), (100.0, 0.0, 100.0, 100.0));

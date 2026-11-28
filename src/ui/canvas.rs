@@ -145,6 +145,18 @@ pub fn display_boxes(setup: &DisplaySetup, stage: (f32, f32)) -> Vec<DisplayBox>
         .collect()
 }
 
+/// Captions an "All displays" preview: the connected displays stand in
+/// for whatever is plugged in when the layout applies.
+pub fn label_all_displays(boxes: &mut [DisplayBox]) {
+    if let [only] = boxes {
+        only.name = "All displays (preview)".into();
+        return;
+    }
+    for display in boxes {
+        display.name = format!("Display {} (all displays)", display.screen);
+    }
+}
+
 /// The box of screen `screen` (out of range → the first one).
 pub fn box_for(boxes: &[DisplayBox], screen: u32) -> Option<&DisplayBox> {
     boxes
@@ -380,17 +392,26 @@ pub struct CanvasDrag {
 }
 
 impl RootView {
-    /// The display setup the selected variant was captured on.
+    /// The display setup the selected variant was captured on (the
+    /// connected one for an "All displays" variant).
     pub(crate) fn canvas_setup(&self) -> DisplaySetup {
         self.editor
             .current_variant()
             .map(|v| v.display_setup.clone())
-            .filter(|s| !s.displays.is_empty())
+            .filter(|s| !s.is_any() && !s.displays.is_empty())
             .unwrap_or_else(|| self.state.status.current_setup.clone())
     }
 
     pub(crate) fn canvas_boxes(&self) -> Vec<DisplayBox> {
-        display_boxes(&self.canvas_setup(), self.stage_size)
+        let mut boxes = display_boxes(&self.canvas_setup(), self.stage_size);
+        if self
+            .editor
+            .current_variant()
+            .is_some_and(|v| v.display_setup.is_any())
+        {
+            label_all_displays(&mut boxes);
+        }
+        boxes
     }
 
     fn on_tile_drag(&mut self, window: usize, kind: DragKind, e: &DragEvent) {
@@ -795,6 +816,17 @@ mod tests {
         assert!(DEFAULT_STAGE.1 >= STAGE_MIN_H);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].real, FALLBACK_DISPLAY);
+    }
+
+    #[test]
+    fn all_displays_previews_are_labelled() {
+        let mut one = display_boxes(&macbook_setup(), (600.0, 300.0));
+        label_all_displays(&mut one);
+        assert_eq!(one[0].name, "All displays (preview)");
+        let mut two = display_boxes(&desk_setup(), (700.0, 300.0));
+        label_all_displays(&mut two);
+        assert_eq!(two[0].name, "Display 1 (all displays)");
+        assert_eq!(two[1].name, "Display 2 (all displays)");
     }
 
     #[test]

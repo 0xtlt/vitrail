@@ -298,6 +298,11 @@ pub fn studio_header(v: &RootView, cx: &mut Context<RootView>) -> Div {
 fn variant_strip(v: &RootView, cx: &mut Context<RootView>) -> Div {
     let setup = v.setup();
     let missing = !v.editor.has_variant_for(&setup);
+    let selected_any = v
+        .editor
+        .current_variant()
+        .is_some_and(|variant| variant.display_setup.is_any());
+    let has_any = v.editor.has_all_displays_variant();
     let count = v.editor.current_layout().map_or(0, |l| l.variants.len());
     let has_variant = v.editor.current_variant().is_some();
     let has_windows = v
@@ -362,7 +367,29 @@ fn variant_strip(v: &RootView, cx: &mut Context<RootView>) -> Div {
         .h(CONTROL_H + S4)
         .flex_shrink_0()
         .child(leading)
-        .when(missing, |d| {
+        .when(has_variant && (selected_any || !has_any), |d| {
+            d.child(all_displays_toggle(selected_any).on_click(cx.listener(
+                |this: &mut RootView, _: &ClickEvent, _| {
+                    let setup = this.setup();
+                    this.editor.toggle_current_variant_all_displays(&setup);
+                    this.variant_rename = false;
+                },
+            )))
+        })
+        .when(selected_any && missing, |d| {
+            d.child(
+                btn_icon(Icon::Plus, "Current Setup", ButtonStyle::Quiet)
+                    .tooltip(format!(
+                        "Override for {short}: a copy of this arrangement just for these displays. All displays stays the fallback everywhere else."
+                    ))
+                    .on_click(cx.listener(|this: &mut RootView, _: &ClickEvent, _| {
+                        let setup = this.setup();
+                        this.editor.copy_variant_to(&setup);
+                        this.variant_rename = false;
+                    })),
+            )
+        })
+        .when(missing && !selected_any, |d| {
             d.child(
                 accent_button(Icon::Plus, "Add Current Setup")
                     .tooltip(format!(
@@ -375,8 +402,15 @@ fn variant_strip(v: &RootView, cx: &mut Context<RootView>) -> Div {
                     })),
             )
             .when(has_windows, |d| {
-                d.child(
+                // Icon-only next to the All displays toggle, so the setup
+                // pills keep their room at the minimum window size.
+                let copy = if has_any {
                     btn_icon(Icon::Copy, "Copy to Current", ButtonStyle::Quiet)
+                } else {
+                    icon_button(Icon::Copy, "Copy to Current")
+                };
+                d.child(
+                    copy.id("copy-to-current")
                         .tooltip(format!("Copy this arrangement to {short}"))
                         .on_click(cx.listener(|this: &mut RootView, _: &ClickEvent, _| {
                             let setup = this.setup();
@@ -416,14 +450,30 @@ fn variant_switcher(v: &RootView, cx: &mut Context<RootView>) -> impl IntoElemen
     let Some(layout) = v.editor.current_layout() else {
         return scroll_x().child(well);
     };
+    // The variant applying now: the exact one, else the "All displays" one.
+    let matching = layout.matching_variant_index(setup);
     for (i, variant) in layout.variants.iter().enumerate() {
         let active = i == v.editor.variant;
-        let current = variant.display_setup.matches(setup);
+        let current = matching == Some(i);
+        let any = variant.display_setup.is_any();
         let displays = variant.display_setup.display_count().max(1);
         let name = if variant.name.is_empty() {
-            format!("Setup {}", i + 1)
+            variant.display_setup.short_name()
         } else {
             variant.name.clone()
+        };
+        let tooltip = if any {
+            format!(
+                "Applies on any display setup without its own arrangement{}",
+                if current { " · active now" } else { "" }
+            )
+        } else {
+            format!(
+                "{} display{}{}",
+                displays,
+                if displays == 1 { "" } else { "s" },
+                if current { " · connected now" } else { "" }
+            )
         };
         well = well.child(
             div()
@@ -443,6 +493,17 @@ fn variant_switcher(v: &RootView, cx: &mut Context<RootView>) -> impl IntoElemen
                 .when(current, |d| {
                     d.child(div().w(6.).h(6.).rounded(3.).bg(color::success()))
                 })
+                .when(any, |d| {
+                    d.child(icon_sized(
+                        Icon::Display,
+                        12.,
+                        if active {
+                            color::accent()
+                        } else {
+                            color::text_muted()
+                        },
+                    ))
+                })
                 .child(
                     text(name.clone())
                         .text_size(TEXT_SM)
@@ -454,12 +515,7 @@ fn variant_switcher(v: &RootView, cx: &mut Context<RootView>) -> impl IntoElemen
                             color::text_muted()
                         }),
                 )
-                .tooltip(format!(
-                    "{} display{}{}",
-                    displays,
-                    if displays == 1 { "" } else { "s" },
-                    if current { " · connected now" } else { "" }
-                ))
+                .tooltip(tooltip)
                 .on_click(cx.listener(move |this: &mut RootView, _: &ClickEvent, _| {
                     this.editor.select_variant(i);
                     this.field_edit = None;
@@ -474,6 +530,46 @@ fn variant_switcher(v: &RootView, cx: &mut Context<RootView>) -> impl IntoElemen
         .min_w(0.)
         .flex_shrink(1.)
         .child(well)
+}
+
+/// The "All displays" toggle: accented while the selected arrangement
+/// applies on every display setup, quiet otherwise.
+fn all_displays_toggle(on: bool) -> Div {
+    let (bg, fg) = if on {
+        (color::accent_soft(), color::accent())
+    } else {
+        (color::surface_alt(), color::text_muted())
+    };
+    div()
+        .id("all-displays-toggle")
+        .track_layout()
+        .flex_row()
+        .items_center()
+        .gap(S6)
+        .h(CONTROL_H)
+        .px(S12)
+        .rounded(RADIUS_MD)
+        .flex_shrink_0()
+        .bg(bg)
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.opacity(0.85))
+        .active(|s| s.opacity(0.7))
+        .child(icon_sized(Icon::Display, 14., fg))
+        .child(
+            text("All displays")
+                .text_size(TEXT_MD)
+                .medium()
+                .text_color(fg)
+                .nowrap(),
+        )
+        .tooltip(if on {
+            "Applies on all displays — click to limit to this display setup"
+        } else {
+            "Apply this arrangement on any display setup, including when unplugged"
+        })
+        .accessibility_role(Role::Switch)
+        .accessibility_label("All displays")
+        .accessibility_checked(on)
 }
 
 /// A soft accent button, for the one suggested action of a row.
@@ -509,6 +605,8 @@ fn add_window_button(v: &RootView, cx: &mut Context<RootView>, enabled: bool) ->
         ButtonStyle::Secondary,
         enabled,
     )
+    .id("add-window")
+    .track_layout()
     .on_click_menu(app_menu(v, cx, add_window))
 }
 

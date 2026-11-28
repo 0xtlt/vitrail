@@ -906,19 +906,87 @@ mod tests {
     #[test]
     fn a_new_display_setup_offers_to_add_or_copy_and_a_screen_picker() {
         let desk = crate::config::tests::desk_setup();
-        let (_, patches) = boot_with(bridge_on(Some(EXAMPLE), desk.clone()), WINDOW_SIZE, |v| {
+        let (rt, patches) = boot_with(bridge_on(Some(EXAMPLE), desk.clone()), WINDOW_SIZE, |v| {
             let setup = v.setup();
             v.editor.select_layout(1, &setup);
         });
         let texts = texts(&patches);
         assert!(texts.iter().any(|t| t == "Add Current Setup"));
-        assert!(texts.iter().any(|t| t == "Copy to Current"));
+        assert!(texts.iter().any(|t| t == "All displays"));
+        assert!(rt.node_named("copy-to-current").is_some());
         let (_, patches) = boot_with(bridge_on(Some(EXAMPLE), desk), WINDOW_SIZE, |v| {
             v.editor.select_window(Some(0));
         });
         let texts = super::tests::texts(&patches);
         assert!(texts.iter().any(|t| t == "Screen"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Add Current Setup"));
+    }
+
+    #[test]
+    fn the_all_displays_toggle_converts_and_offers_an_override() {
+        let (mut rt, patches) = boot_with(bridge(Some(EXAMPLE)), WINDOW_SIZE, |_| {});
+        let before = texts(&patches);
+        assert!(before.iter().any(|t| t == "All displays"), "{before:?}");
+        assert!(!before.iter().any(|t| t == "Current Setup"));
+        let patches = click(&mut rt, "all-displays-toggle");
+        view(&rt, |v| {
+            let variant = v.editor.current_variant().unwrap();
+            assert!(variant.display_setup.is_any());
+            assert_eq!(variant.name, "All displays");
+            let boxes = v.canvas_boxes();
+            assert_eq!(boxes.len(), 1);
+            assert_eq!(boxes[0].name, "All displays (preview)");
+            assert_eq!(boxes[0].real, (1512.0, 982.0), "connected display size");
+        });
+        let after = texts(&patches);
+        assert!(after.iter().any(|t| t == "Current Setup"), "{after:?}");
+        assert!(
+            after.iter().any(|t| t == "All displays (preview)"),
+            "{after:?}"
+        );
+        // Clicking again binds it back to the connected displays.
+        click(&mut rt, "all-displays-toggle");
+        view(&rt, |v| {
+            let variant = v.editor.current_variant().unwrap();
+            assert_eq!(variant.display_setup, macbook_setup());
+            assert_eq!(variant.name, "MacBook");
+        });
+    }
+
+    #[test]
+    fn an_all_displays_variant_previews_on_the_connected_displays() {
+        use crate::config::tests::{ALL_DISPLAYS, desk_setup};
+        let (rt, patches) = boot_with(
+            bridge_on(Some(ALL_DISPLAYS), desk_setup()),
+            WINDOW_SIZE,
+            |v| {
+                v.editor.select_variant(1);
+            },
+        );
+        view(&rt, |v| {
+            assert!(v.editor.current_variant().unwrap().display_setup.is_any());
+            let boxes = v.canvas_boxes();
+            assert_eq!(boxes.len(), 2);
+            assert_eq!(boxes[0].real, (3008.0, 1692.0));
+            assert_eq!(boxes[0].name, "Display 1 (all displays)");
+        });
+        let texts = texts(&patches);
+        // Desk has its own variant: no override offer, the toggle stays.
+        assert!(!texts.iter().any(|t| t == "Current Setup"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "All displays"));
+
+        // Unplugged: the editor opens on the fallback, and its pill is the
+        // active (green-dot) one.
+        let (rt, _) = boot_with(bridge(Some(ALL_DISPLAYS)), WINDOW_SIZE, |_| {});
+        view(&rt, |v| {
+            assert!(v.editor.current_variant().unwrap().display_setup.is_any());
+            let layout = v.editor.current_layout().unwrap();
+            assert_eq!(layout.matching_variant_index(&v.setup()), Some(1));
+            assert_eq!(
+                shortcuts_pane::variants_summary(layout),
+                "1 display setup · All displays"
+            );
+        });
     }
 
     // MARK: Layout (laid out by Prism's flexbox renderer)
@@ -982,6 +1050,8 @@ mod tests {
             "studio-header",
             "studio-actions",
             "variant-strip",
+            "add-window",
+            "all-displays-toggle",
             "layout-stage",
             "studio-inspector",
             "frame-fields",
@@ -1010,10 +1080,25 @@ mod tests {
     #[test]
     fn the_whole_studio_fits_above_the_fold() {
         type Prepare = fn(&mut RootView);
-        let scenarios: [(&str, Prepare); 3] = [
+        let scenarios: [(&str, Prepare); 5] = [
             ("window selected", |v| v.editor.select_window(Some(0))),
             ("no selection", |_| {}),
             ("empty arrangement", |v| v.add_layout()),
+            ("all displays with override offer", |v| {
+                let setup = v.setup();
+                v.editor.toggle_current_variant_all_displays(&setup);
+                v.editor.select_window(Some(0));
+            }),
+            ("other layout, every strip action", |v| {
+                let setup = v.setup();
+                v.editor.select_layout(1, &setup);
+                if v.editor.has_variant_for(&setup) {
+                    // On the laptop "work" exists: add the desk one to view it.
+                    v.editor
+                        .copy_variant_to(&crate::config::tests::desk_setup());
+                }
+                v.editor.select_window(Some(0));
+            }),
         ];
         for size in [WINDOW_SIZE, WINDOW_MIN_SIZE] {
             for desk in [false, true] {
@@ -1049,6 +1134,15 @@ mod tests {
                     );
                     let strip = f["variant-strip"];
                     assert!(strip.width <= stage.width + 0.5, "strip overflows: {ctx}");
+                    let add = f["add-window"];
+                    assert!(
+                        right(add) <= right(strip) + 0.5,
+                        "Add Window pushed out of the strip: {ctx}"
+                    );
+                    if let Some(toggle) = f.get("all-displays-toggle") {
+                        assert!(toggle.x >= strip.x - 0.5, "{ctx}");
+                        assert!(right(*toggle) <= add.x, "toggle overlaps: {ctx}");
+                    }
                     if let Some(inspector) = f.get("studio-inspector") {
                         assert!(
                             inspector.y + inspector.height <= viewport.y + viewport.height + 0.5,

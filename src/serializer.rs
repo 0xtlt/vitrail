@@ -149,6 +149,32 @@ mod tests {
     }
 
     #[test]
+    fn all_displays_variant_serializes_as_a_star() {
+        use crate::config::{DisplaySetup, Layout, LayoutVariant, WindowRule};
+        let config = Config {
+            layouts: vec![Layout {
+                name: "any".into(),
+                hotkey: "alt+2".into(),
+                variants: vec![LayoutVariant {
+                    name: "All displays".into(),
+                    display_setup: DisplaySetup::any(),
+                    windows: vec![WindowRule::new("Safari", 0.0, 0.0, 100.0, 100.0)],
+                }],
+            }],
+            ..Config::default()
+        };
+        let text = serialize(&config);
+        assert!(
+            text.contains(
+                "  [[layout.variant]]\n  name = \"All displays\"\n  display_setup = \"*\"\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(Config::parse(&text, &macbook_setup()), config);
+        assert_eq!(serialize(&Config::parse(&text, &macbook_setup())), text);
+    }
+
+    #[test]
     fn hud_block_only_when_not_default() {
         let mut config = Config::default();
         assert_eq!(

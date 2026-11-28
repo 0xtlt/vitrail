@@ -263,10 +263,17 @@ impl Editor {
         self.window = index.filter(|&i| i < count);
     }
 
-    /// Whether the selected layout has a variant for `setup`.
+    /// Whether the selected layout has a variant dedicated to exactly
+    /// `setup` (an "All displays" fallback does not count).
     pub fn has_variant_for(&self, setup: &DisplaySetup) -> bool {
         self.current_layout()
-            .is_some_and(|l| l.matching_variant(setup).is_some())
+            .is_some_and(|l| l.exact_variant_index(setup).is_some())
+    }
+
+    /// Whether the selected layout has an "All displays" variant.
+    pub fn has_all_displays_variant(&self) -> bool {
+        self.current_layout()
+            .is_some_and(|l| l.any_variant_index().is_some())
     }
 
     // MARK: Layouts
@@ -355,23 +362,93 @@ impl Editor {
     }
 
     /// Copies the selected variant's windows into a new variant for
-    /// `setup` (screens past its display count go to its last screen).
+    /// `setup` (screens past its display count go to its last screen; an
+    /// "All displays" copy keeps them, the engine falls back to the main
+    /// screen when one is missing).
     pub fn copy_variant_to(&mut self, setup: &DisplaySetup) {
+        let windows = self.current_windows_for(setup);
+        self.push_variant(setup, windows);
+    }
+
+    fn current_windows_for(&self, setup: &DisplaySetup) -> Vec<WindowRule> {
         let screens = setup.display_count().max(1) as u32;
-        let windows = self
-            .current_variant()
+        self.current_variant()
             .map(|v| {
                 v.windows
                     .iter()
                     .cloned()
                     .map(|mut w| {
-                        w.screen = w.screen.clamp(1, screens);
+                        if !setup.is_any() {
+                            w.screen = w.screen.clamp(1, screens);
+                        }
                         w
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        self.push_variant(setup, windows);
+            .unwrap_or_default()
+    }
+
+    /// Adds an "All displays" variant to the selected layout (with the
+    /// selected variant's windows when `copy_current`), or selects the one
+    /// it already has.
+    pub fn add_all_displays_variant(&mut self, copy_current: bool) {
+        let any = DisplaySetup::any();
+        if let Some(index) = self.current_layout().and_then(|l| l.any_variant_index()) {
+            self.select_variant(index);
+            return;
+        }
+        let windows = if copy_current {
+            self.current_windows_for(&any)
+        } else {
+            Vec::new()
+        };
+        self.push_variant(&any, windows);
+    }
+
+    /// Flips the selected variant between its own display setup and
+    /// "All displays", never creating a second variant for either:
+    ///
+    /// * a specific variant becomes "All displays" (or, when the layout
+    ///   already has one, that one is selected);
+    /// * an "All displays" variant is bound to `current_setup` (or, when
+    ///   the layout already has a variant for it, that one is selected).
+    ///
+    /// A default name (the setup's short name) follows the change.
+    pub fn toggle_current_variant_all_displays(&mut self, current_setup: &DisplaySetup) {
+        let Some(variant) = self.current_variant() else {
+            return;
+        };
+        if !variant.display_setup.is_any() {
+            if let Some(index) = self.current_layout().and_then(|l| l.any_variant_index()) {
+                self.select_variant(index);
+                return;
+            }
+            let old_name = variant.display_setup.short_name();
+            if let Some(variant) = self.variant_mut() {
+                if variant.name == old_name || variant.name.is_empty() {
+                    variant.name = DisplaySetup::ANY_NAME.to_string();
+                }
+                variant.display_setup = DisplaySetup::any();
+            }
+        } else {
+            if let Some(index) = self
+                .current_layout()
+                .and_then(|l| l.exact_variant_index(current_setup))
+            {
+                self.select_variant(index);
+                return;
+            }
+            let screens = current_setup.display_count().max(1) as u32;
+            if let Some(variant) = self.variant_mut() {
+                if variant.name == DisplaySetup::ANY_NAME || variant.name.is_empty() {
+                    variant.name = current_setup.short_name();
+                }
+                variant.display_setup = current_setup.clone();
+                for window in &mut variant.windows {
+                    window.screen = window.screen.clamp(1, screens);
+                }
+            }
+        }
     }
 
     fn push_variant(&mut self, setup: &DisplaySetup, windows: Vec<WindowRule>) {
@@ -794,6 +871,117 @@ mod tests {
             1,
             "the last variant stays"
         );
+    }
+
+    #[test]
+    fn select_layout_falls_back_to_all_displays() {
+        use crate::config::tests::ALL_DISPLAYS;
+        let config = Config::parse(ALL_DISPLAYS, &macbook_setup());
+        let e = Editor::new(config.clone(), &desk_setup());
+        assert_eq!(e.current_variant().unwrap().name, "Desk");
+        let mut e = Editor::new(config, &macbook_setup());
+        assert_eq!(e.current_variant().unwrap().name, "All displays");
+        assert!(e.has_all_displays_variant());
+        assert!(
+            !e.has_variant_for(&macbook_setup()),
+            "fallback is not exact"
+        );
+        // An override for the laptop can still be added next to the fallback.
+        e.copy_variant_to(&macbook_setup());
+        let layout = e.current_layout().unwrap();
+        assert_eq!(layout.variants.len(), 3);
+        assert_eq!(layout.matching_variant_index(&macbook_setup()), Some(2));
+        assert_eq!(e.current_variant().unwrap().name, "MacBook");
+    }
+
+    #[test]
+    fn toggling_all_displays_flips_the_setup_and_default_name() {
+        let mut e = editor();
+        assert_eq!(e.current_variant().unwrap().name, "MacBook");
+        e.toggle_current_variant_all_displays(&macbook_setup());
+        let v = e.current_variant().unwrap();
+        assert!(v.display_setup.is_any());
+        assert_eq!(v.name, "All displays");
+        assert_eq!(e.current_layout().unwrap().variants.len(), 2);
+        // Unplugged from the desk, the fallback now applies there too.
+        assert_eq!(
+            e.current_layout()
+                .unwrap()
+                .matching_variant(&macbook_setup())
+                .unwrap()
+                .name,
+            "All displays"
+        );
+
+        e.toggle_current_variant_all_displays(&macbook_setup());
+        let v = e.current_variant().unwrap();
+        assert_eq!(v.display_setup, macbook_setup());
+        assert_eq!(v.name, "MacBook");
+
+        // A custom name survives both ways.
+        e.rename_variant("Laptop");
+        e.toggle_current_variant_all_displays(&macbook_setup());
+        assert_eq!(e.current_variant().unwrap().name, "Laptop");
+        let studio = DisplaySetup::new(vec![desk_setup().displays[0].clone()]);
+        e.toggle_current_variant_all_displays(&studio);
+        let v = e.current_variant().unwrap();
+        assert_eq!(v.name, "Laptop");
+        assert_eq!(v.display_setup, studio);
+    }
+
+    #[test]
+    fn toggling_never_duplicates_all_displays_or_setup_variants() {
+        let mut e = editor();
+        // "perso": MacBook (selected) + Desk. MacBook → All displays.
+        e.toggle_current_variant_all_displays(&macbook_setup());
+        let any = e.variant;
+        // From Desk, toggling selects the existing fallback instead.
+        let desk = e
+            .current_layout()
+            .unwrap()
+            .exact_variant_index(&desk_setup())
+            .unwrap();
+        e.select_variant(desk);
+        e.toggle_current_variant_all_displays(&desk_setup());
+        assert_eq!(e.variant, any);
+        let count = |e: &Editor| {
+            e.current_layout()
+                .unwrap()
+                .variants
+                .iter()
+                .filter(|v| v.display_setup.is_any())
+                .count()
+        };
+        assert_eq!(count(&e), 1);
+        // Back on All displays at the desk: Desk exists, so it is selected.
+        e.toggle_current_variant_all_displays(&desk_setup());
+        assert_eq!(e.variant, desk);
+        assert_eq!(count(&e), 1);
+        // add_all_displays_variant selects the existing one too.
+        e.add_all_displays_variant(true);
+        assert_eq!(e.variant, any);
+        assert_eq!(count(&e), 1);
+        assert_eq!(e.current_layout().unwrap().variants.len(), 2);
+    }
+
+    #[test]
+    fn adding_an_all_displays_variant_copies_or_starts_empty() {
+        let mut e = editor();
+        e.select_layout(0, &desk_setup());
+        assert_eq!(e.current_variant().unwrap().name, "Desk");
+        let windows = e.current_variant().unwrap().windows.clone();
+        e.add_all_displays_variant(true);
+        let v = e.current_variant().unwrap();
+        assert!(v.display_setup.is_any());
+        assert_eq!(v.name, "All displays");
+        assert_eq!(v.windows, windows, "screens are kept as captured");
+        assert_eq!(e.current_layout().unwrap().variants.len(), 3);
+
+        let mut e = editor();
+        e.select_layout(1, &macbook_setup());
+        e.add_all_displays_variant(false);
+        assert!(e.current_variant().unwrap().windows.is_empty());
+        assert!(e.has_all_displays_variant());
     }
 
     #[test]

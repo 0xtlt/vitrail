@@ -160,19 +160,49 @@ pub fn format_number(value: f64) -> String {
     }
 }
 
-/// The set of displays connected at one time, in screen order.
+/// The set of displays connected at one time, in screen order, or the
+/// universal "All displays" setup ([`any`](Self::any)) that matches every
+/// display setup.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct DisplaySetup {
     pub displays: Vec<DisplayDescriptor>,
+    /// Matches any connected displays (written as `display_setup = "*"`).
+    #[serde(default)]
+    pub any: bool,
 }
 
 impl DisplaySetup {
+    /// The signature of the universal setup.
+    pub const ANY_SIGNATURE: &'static str = "*";
+    /// What an "All displays" setup (and its default variant name) is called.
+    pub const ANY_NAME: &'static str = "All displays";
+
     pub fn new(displays: Vec<DisplayDescriptor>) -> Self {
-        Self { displays }
+        Self {
+            displays,
+            any: false,
+        }
     }
 
-    /// Every display's [`DisplayDescriptor::encoded`], joined with `|`.
+    /// The universal setup: an arrangement for it applies on every display
+    /// setup that has no dedicated arrangement (including unplugged).
+    pub fn any() -> Self {
+        Self {
+            displays: Vec::new(),
+            any: true,
+        }
+    }
+
+    pub fn is_any(&self) -> bool {
+        self.any
+    }
+
+    /// Every display's [`DisplayDescriptor::encoded`], joined with `|`
+    /// ([`ANY_SIGNATURE`](Self::ANY_SIGNATURE) for the universal setup).
     pub fn signature(&self) -> String {
+        if self.any {
+            return Self::ANY_SIGNATURE.to_string();
+        }
         self.displays
             .iter()
             .map(DisplayDescriptor::encoded)
@@ -184,8 +214,12 @@ impl DisplaySetup {
         self.displays.len()
     }
 
-    /// "MacBook", "Studio Display", "Studio Display + 1", "2 Displays".
+    /// "MacBook", "Studio Display", "Studio Display + 1", "2 Displays",
+    /// "All displays".
     pub fn short_name(&self) -> String {
+        if self.any {
+            return Self::ANY_NAME.to_string();
+        }
         if let [only] = &self.displays[..] {
             return if only.is_builtin {
                 "MacBook".to_string()
@@ -199,9 +233,14 @@ impl DisplaySetup {
         format!("{} Displays", self.displays.len())
     }
 
-    /// Parses [`signature`](Self::signature); invalid descriptors are dropped,
-    /// and a signature with no valid descriptor is `None`.
+    /// Parses [`signature`](Self::signature): `*` or `any` is the universal
+    /// setup; otherwise invalid descriptors are dropped, and a signature with
+    /// no valid descriptor is `None`.
     pub fn decode(signature: &str) -> Option<Self> {
+        let trimmed = signature.trim();
+        if trimmed == Self::ANY_SIGNATURE || trimmed.eq_ignore_ascii_case("any") {
+            return Some(Self::any());
+        }
         let displays: Vec<_> = signature
             .split('|')
             .filter_map(DisplayDescriptor::decode)
@@ -209,13 +248,20 @@ impl DisplaySetup {
         if displays.is_empty() {
             None
         } else {
-            Some(Self { displays })
+            Some(Self::new(displays))
         }
     }
 
-    /// Same signature (what layout variants are matched on).
+    /// The same setup (what variants are identified by): equal signatures,
+    /// and both universal or both specific.
     pub fn matches(&self, other: &DisplaySetup) -> bool {
-        self.signature() == other.signature()
+        self.any == other.any && self.signature() == other.signature()
+    }
+
+    /// Whether an arrangement for this setup can apply while `connected`
+    /// is plugged in: the universal setup always can.
+    pub fn matches_connected(&self, connected: &DisplaySetup) -> bool {
+        self.any || self.matches(connected)
     }
 }
 
@@ -237,19 +283,33 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The variant captured for exactly this display setup.
+    /// The variant that applies on `setup`: the one captured for exactly
+    /// this display setup, else the first "All displays" one.
     pub fn matching_variant(&self, setup: &DisplaySetup) -> Option<&LayoutVariant> {
-        let signature = setup.signature();
-        self.variants
-            .iter()
-            .find(|v| v.display_setup.signature() == signature)
+        self.matching_variant_index(setup)
+            .map(|i| &self.variants[i])
     }
 
+    /// Index of [`matching_variant`](Self::matching_variant).
     pub fn matching_variant_index(&self, setup: &DisplaySetup) -> Option<usize> {
-        let signature = setup.signature();
+        self.exact_variant_index(setup)
+            .or_else(|| self.any_variant_index())
+    }
+
+    /// The variant captured for exactly `setup` (never an "All displays" one,
+    /// unless `setup` itself is universal).
+    pub fn exact_variant_index(&self, setup: &DisplaySetup) -> Option<usize> {
+        if setup.is_any() {
+            return self.any_variant_index();
+        }
         self.variants
             .iter()
-            .position(|v| v.display_setup.signature() == signature)
+            .position(|v| !v.display_setup.is_any() && v.display_setup.matches(setup))
+    }
+
+    /// The first "All displays" variant.
+    pub fn any_variant_index(&self) -> Option<usize> {
+        self.variants.iter().position(|v| v.display_setup.is_any())
     }
 }
 
@@ -565,7 +625,8 @@ pub fn default_path() -> PathBuf {
 /// Written by [`Config::ensure_file_exists`]: parses to [`Config::default`].
 pub const STARTER_FILE: &str = r#"# Vitrail config
 # x, y, width, height are percentages of the usable screen area.
-# display_setup is generated by the configurator when you capture a setup.
+# display_setup is generated by the configurator when you capture a setup;
+# display_setup = "*" applies a variant on any display setup without its own.
 # Open the configurator from the menu bar icon to build layouts visually.
 
 spacing = "1%"
@@ -1124,6 +1185,113 @@ pub(crate) mod tests {
     }
 
     pub const EXAMPLE: &str = include_str!("../config.example.toml");
+
+    /// A layout with a Desk-only arrangement and an "All displays" fallback.
+    pub const ALL_DISPLAYS: &str = r#"
+[[layout]]
+name = "code"
+hotkey = "alt+3"
+
+  [[layout.variant]]
+  name = "Desk"
+  display_setup = "name=Studio Display XDR;kind=external;primary=1;scale=2;frame=-3008,0,3008,1692|name=Built-in Retina Display;kind=builtin;primary=0;scale=2;frame=0,0,1512,982"
+
+    [[layout.variant.window]]
+    app = "Xcode"
+    x = 0
+    y = 0
+    width = 70
+    height = 100
+
+  [[layout.variant]]
+  display_setup = "*"
+
+    [[layout.variant.window]]
+    app = "Xcode"
+    x = 0
+    y = 0
+    width = 100
+    height = 100
+"#;
+
+    #[test]
+    fn all_displays_signature_decodes_and_names() {
+        for raw in ["*", " * ", "any", "ANY", " Any "] {
+            assert_eq!(
+                DisplaySetup::decode(raw),
+                Some(DisplaySetup::any()),
+                "{raw}"
+            );
+        }
+        let any = DisplaySetup::any();
+        assert!(any.is_any());
+        assert_eq!(any.signature(), DisplaySetup::ANY_SIGNATURE);
+        assert_eq!(any.short_name(), "All displays");
+        assert!(!DisplaySetup::default().is_any());
+        assert!(!macbook_setup().is_any());
+        // Specific signatures are unchanged.
+        assert_eq!(
+            DisplaySetup::decode(&desk_setup().signature()),
+            Some(desk_setup())
+        );
+        assert!(any.matches(&DisplaySetup::any()));
+        assert!(!any.matches(&macbook_setup()));
+        assert!(!DisplaySetup::default().matches(&any));
+        assert!(any.matches_connected(&macbook_setup()));
+        assert!(any.matches_connected(&desk_setup()));
+        assert!(macbook_setup().matches_connected(&macbook_setup()));
+        assert!(!macbook_setup().matches_connected(&desk_setup()));
+    }
+
+    #[test]
+    fn all_displays_variants_parse_with_a_default_name() {
+        let (config, warnings) = Config::parse_with_warnings(ALL_DISPLAYS, &macbook_setup());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let layout = &config.layouts[0];
+        assert_eq!(layout.variants.len(), 2);
+        assert_eq!(layout.variants[1].name, "All displays");
+        assert!(layout.variants[1].display_setup.is_any());
+        let any_text = ALL_DISPLAYS.replace("\"*\"", "\"any\"");
+        let again = Config::parse(&any_text, &macbook_setup());
+        assert_eq!(again, config);
+    }
+
+    #[test]
+    fn exact_setup_wins_and_unplugging_falls_back_to_all_displays() {
+        let config = Config::parse(ALL_DISPLAYS, &macbook_setup());
+        let layout = &config.layouts[0];
+        assert_eq!(layout.matching_variant_index(&desk_setup()), Some(0));
+        assert_eq!(layout.matching_variant(&desk_setup()).unwrap().name, "Desk");
+        assert_eq!(layout.matching_variant_index(&macbook_setup()), Some(1));
+        assert_eq!(
+            layout.matching_variant(&macbook_setup()).unwrap().name,
+            "All displays"
+        );
+        assert_eq!(layout.exact_variant_index(&macbook_setup()), None);
+        assert_eq!(layout.any_variant_index(), Some(1));
+
+        // The fallback listed first still loses to the exact match.
+        let mut reversed = layout.clone();
+        reversed.variants.reverse();
+        assert_eq!(reversed.matching_variant_index(&desk_setup()), Some(1));
+        assert_eq!(reversed.matching_variant_index(&macbook_setup()), Some(0));
+
+        // Without a fallback nothing applies on an unknown setup.
+        let mut desk_only = layout.clone();
+        desk_only.variants.truncate(1);
+        assert_eq!(desk_only.matching_variant(&macbook_setup()), None);
+    }
+
+    #[test]
+    fn all_displays_round_trips() {
+        let config = Config::parse(ALL_DISPLAYS, &macbook_setup());
+        let text = serializer::serialize(&config);
+        assert!(
+            text.contains("  name = \"All displays\"\n  display_setup = \"*\"\n"),
+            "{text}"
+        );
+        assert_eq!(Config::parse(&text, &desk_setup()), config);
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

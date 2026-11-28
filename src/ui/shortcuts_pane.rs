@@ -37,7 +37,6 @@ pub fn render(v: &RootView, cx: &mut Context<RootView>) -> Div {
                 let recording = v.recording.as_ref().is_some_and(|r| r.layout == i);
                 let tokens = hotkey_tokens(&layout.hotkey);
                 let available = layout.matching_variant(&setup).is_some();
-                let variants = layout.variants.len();
                 let notice = v
                     .hotkey_notice
                     .as_ref()
@@ -47,10 +46,7 @@ pub fn render(v: &RootView, cx: &mut Context<RootView>) -> Div {
                     if recording {
                         "Press the new combination. Esc cancels.".to_string()
                     } else {
-                        format!(
-                            "{variants} display setup{}",
-                            if variants == 1 { "" } else { "s" }
-                        )
+                        variants_summary(layout)
                     }
                 });
                 div()
@@ -106,4 +102,23 @@ pub fn render(v: &RootView, cx: &mut Context<RootView>) -> Div {
         .gap(METRICS.section_gap)
         .child(section("Layout Shortcuts", None, rows))
         .child(section("In Vitrail", None, reference))
+}
+
+/// "2 display setups", "All displays", "2 display setups · All displays".
+pub(crate) fn variants_summary(layout: &crate::config::Layout) -> String {
+    let any = layout.any_variant_index().is_some();
+    let specific = layout
+        .variants
+        .iter()
+        .filter(|v| !v.display_setup.is_any())
+        .count();
+    let count = format!(
+        "{specific} display setup{}",
+        if specific == 1 { "" } else { "s" }
+    );
+    match (specific, any) {
+        (0, true) => crate::config::DisplaySetup::ANY_NAME.to_string(),
+        (_, true) => format!("{count} · {}", crate::config::DisplaySetup::ANY_NAME),
+        _ => count,
+    }
 }
