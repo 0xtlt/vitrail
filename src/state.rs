@@ -195,7 +195,8 @@ impl AppState {
             }
             PlatformEvent::Error(_)
             | PlatformEvent::HotkeyRecorded(_)
-            | PlatformEvent::ConfiguratorShown => {}
+            | PlatformEvent::ConfiguratorShown
+            | PlatformEvent::SetupTourRequested => {}
         }
     }
 }
@@ -236,6 +237,8 @@ pub enum PlatformCommand {
     OpenUrl(String),
     /// Bring the configurator window to the front.
     ShowConfigurator,
+    /// Show the configurator and restart the setup tour (menu bar).
+    RunSetupTour,
     /// Show the HUD (optionally highlighting a layout).
     ShowHud {
         highlight: Option<usize>,
@@ -270,6 +273,8 @@ pub enum PlatformEvent {
     Toast(HudToast),
     ToastDismissed(u64),
     ConfiguratorShown,
+    /// The user asked to run the setup tour again (menu bar).
+    SetupTourRequested,
     /// Something failed that the user should hear about.
     Error(String),
 }

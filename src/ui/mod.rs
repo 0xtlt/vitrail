@@ -317,6 +317,10 @@ impl RootView {
             | PlatformEvent::HudVisibilityChanged(_)
             | PlatformEvent::ToastDismissed(_)
             | PlatformEvent::ConfiguratorShown => {}
+            PlatformEvent::SetupTourRequested => {
+                self.start_setup_tour();
+                return;
+            }
         }
         self.maybe_open_tour();
     }

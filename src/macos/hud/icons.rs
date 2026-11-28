@@ -1,7 +1,9 @@
 //! App icons for the icon-style HUD, as `NSImage`s, cached by app name.
 //!
-//! Lookup order: the bundle path the engine already knows (running apps),
-//! then AppKit's running applications, then the standard app folders.
+//! Apps are found the way layouts find them ([`apps::matches`],
+//! [`apps::find_installed`]: names, bundle aliases, bundle ids), so an icon
+//! shows for every app a layout can place. Lookup order: the running app's
+//! bundle, AppKit's running applications, then the installed apps.
 //! Misses are retried each time the HUD opens (the app may have been
 //! installed or launched since).
 
@@ -12,14 +14,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSImage, NSWorkspace};
 use objc2_foundation::NSString;
 
+use crate::macos::apps;
 use crate::state::RunningAppInfo;
-
-const APP_DIRS: [&str; 4] = [
-    "/Applications",
-    "/System/Applications",
-    "/Applications/Utilities",
-    "/System/Applications/Utilities",
-];
 
 /// Whitespace- and case-insensitive match key.
 fn key(name: &str) -> String {
@@ -60,7 +56,7 @@ fn icon_for_path(path: &Path) -> Option<Retained<NSImage>> {
 fn resolve(app: &str, k: &str, running: &[RunningAppInfo]) -> Option<Retained<NSImage>> {
     if let Some(path) = running
         .iter()
-        .find(|r| key(&r.name) == k)
+        .find(|r| apps::matches(app, r))
         .and_then(|r| r.bundle_path.as_deref())
         && let Some(icon) = icon_for_path(path)
     {
@@ -77,9 +73,7 @@ fn resolve(app: &str, k: &str, running: &[RunningAppInfo]) -> Option<Retained<NS
         }
     }
 
-    APP_DIRS
-        .iter()
-        .find_map(|dir| icon_for_path(&Path::new(dir).join(format!("{app}.app"))))
+    apps::find_installed(app).and_then(|installed| icon_for_path(&installed.path))
 }
 
 #[cfg(test)]

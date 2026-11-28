@@ -302,6 +302,10 @@ pub fn menu_model(state: &AppState, accessibility: PermissionState) -> Vec<MenuE
         "Reload Config",
         PlatformCommand::ReloadConfig,
     )));
+    menu.push(MenuEntry::Item(MenuItemModel::action(
+        "Run Setup Tour…",
+        PlatformCommand::RunSetupTour,
+    )));
     if let Some(release) = &state.status.update_available {
         let command = if state.status.is_homebrew {
             PlatformCommand::BrewUpgrade
@@ -535,11 +539,14 @@ mod tests {
             "Open Vitrail…",
             "Edit Config File…",
             "Reload Config",
+            "Run Setup Tour…",
             "Quit Vitrail",
         ] {
             assert!(titles.contains(&expected), "missing {expected}");
         }
         assert!(menu.contains(&MenuEntry::Label("v3.0.0".into())));
+        let tour = items.iter().find(|i| i.title == "Run Setup Tour…").unwrap();
+        assert_eq!(tour.command, Some(PlatformCommand::RunSetupTour));
         let quit = items.last().unwrap();
         assert_eq!(quit.command, Some(PlatformCommand::Quit));
     }

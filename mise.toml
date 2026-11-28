@@ -2,17 +2,21 @@
 rust = { version = "1.99", targets = "aarch64-apple-darwin,x86_64-apple-darwin" }
 
 [tasks.dev]
-description = "Run Vitrail, rebuilding and restarting on save"
-run = "prism dev macos"
+description = "Run Vitrail from source (debug build); pass a config path to try one"
+run = "cargo run --"
 
 [tasks.test]
-description = "Run the test suite"
-run = "cargo test --all-targets"
+description = "Check formatting, lints and run the test suite"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test --all-targets",
+]
 
 [tasks.build]
-description = "Build the release Vitrail.app"
-run = "prism build macos --release"
+description = "Build dist/Vitrail.app and dist/Vitrail-<arch>.dmg (host arch; pass arm64 or x86_64)"
+run = "bash scripts/bundle.sh"
 
 [tasks.clean]
-description = "Remove build outputs (target/, dist/)"
+description = "Remove build outputs (target/, dist/, .prism-data/)"
 run = "cargo clean && rm -rf dist .prism-data"

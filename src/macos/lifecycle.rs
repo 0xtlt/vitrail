@@ -24,7 +24,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSNotificationName, NSObject, NSOperationQueue,
-    NSString, NSURL,
+    NSSize, NSString, NSURL,
 };
 
 use super::feedback::{self, Cue};
@@ -572,6 +572,10 @@ fn handle(engine: &mut Engine, command: PlatformCommand) {
         }
         PlatformCommand::OpenUrl(url) => open_url(&url),
         PlatformCommand::ShowConfigurator => show_configurator(engine),
+        PlatformCommand::RunSetupTour => {
+            show_configurator(engine);
+            bridge.emit(PlatformEvent::SetupTourRequested);
+        }
         PlatformCommand::ShowHud { highlight } => {
             let mut snapshot = bridge.with_state(|s| s.hud.clone());
             if highlight.is_some() {
@@ -900,6 +904,8 @@ fn install_window_proxy(bridge: AppBridge, attempt: u32) {
             .map(|d| unsafe { Retained::cast_unchecked(d) });
         let proxy = WindowProxy::new(engine.mtm, original);
         window.setDelegate(Some(ProtocolObject::from_ref(&*proxy)));
+        let (min_w, min_h) = crate::ui::WINDOW_MIN_SIZE;
+        window.setMinSize(NSSize::new(f64::from(min_w), f64::from(min_h)));
         engine.window = Some(window.clone());
         engine.window_proxy = Some(proxy);
 

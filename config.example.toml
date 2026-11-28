@@ -69,3 +69,10 @@ hotkey = "alt+2"
     y = 0
     width = 50
     height = 100
+
+# Optional: the floating HUD capsule (these are the defaults).
+[hud]
+enabled = true
+style = "layouts"     # or "icons"
+position = "bottom"   # or "top"
+sounds = false
