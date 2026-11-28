@@ -141,14 +141,9 @@ fn apply_rules(
         }
     }
 
-    if hide_others {
-        let keep: Vec<i32> = targets.iter().map(|t| t.app.processIdentifier()).collect();
-        if !keep.is_empty() {
-            apps::hide_others_except_pids(&keep);
-        }
-    }
-
     // First rule = bottom-most, last = top-most.
+    // Raise targets before hiding others so macOS never refuses to hide the
+    // previously frontmost app when another app is taking focus.
     let mut previous_pid = None;
     for target in &targets {
         let pid = target.app.processIdentifier();
@@ -166,6 +161,76 @@ fn apply_rules(
         set_bool(&target.window, "AXMain", true);
         perform(&target.window, "AXRaise");
     }
+
+    if hide_others {
+        hide_unlisted(&running, &targets, &used);
+    }
+}
+
+/// Hides every regular app not in `targets` and minimizes any extra unlisted
+/// standard windows (including windows of apps macOS refuses to hide, such as
+/// the last active app when applying an empty layout).
+fn hide_unlisted(
+    running: &[(Retained<NSRunningApplication>, RunningAppInfo)],
+    targets: &[Target],
+    used: &[CFRetained<AXUIElement>],
+) {
+    let keep: HashSet<i32> = targets.iter().map(|t| t.app.processIdentifier()).collect();
+
+    // 1. Hide every running regular app that is not part of the layout.
+    for (app, _) in running {
+        let pid = app.processIdentifier();
+        if keep.contains(&pid) {
+            continue;
+        }
+        if !app.isHidden() {
+            let hid = app.hide();
+            if !hid || !app.isHidden() {
+                let ax_app = unsafe { AXUIElement::new_application(pid) };
+                let _ = unsafe { ax_app.set_messaging_timeout(0.5) };
+                set_bool(&ax_app, "AXHidden", true);
+                // macOS refuses to hide the sole remaining active app (e.g. an
+                // empty layout clearing the screen); minimize its windows instead.
+                if !app.isHidden() {
+                    minimize_windows(&ax_app, &[]);
+                }
+            }
+        }
+    }
+
+    // 2. For apps that ARE in the layout, minimize any extra standard windows
+    // that were not matched by a rule (e.g. a second browser or terminal window).
+    let mut cleaned_apps: HashSet<i32> = HashSet::new();
+    for target in targets {
+        let pid = target.app.processIdentifier();
+        if cleaned_apps.insert(pid) {
+            minimize_windows(&target.app_element, used);
+        }
+    }
+}
+
+fn minimize_windows(app_element: &AXUIElement, keep_windows: &[CFRetained<AXUIElement>]) {
+    for window in windows(app_element) {
+        if keep_windows.iter().any(|u| **u == *window) {
+            continue;
+        }
+        if !is_standard_window(&window) || is_minimized(&window) {
+            continue;
+        }
+        set_bool(&window, "AXMinimized", true);
+    }
+}
+
+fn is_standard_window(window: &AXUIElement) -> bool {
+    if let Some(role) = copy_string(window, "AXRole")
+        && role != "AXWindow"
+    {
+        return false;
+    }
+    matches!(
+        copy_string(window, "AXSubrole").as_deref(),
+        Some("AXStandardWindow") | None
+    )
 }
 
 type Found = (
@@ -280,11 +345,15 @@ fn windows(app: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
     array.to_vec()
 }
 
-fn title(window: &AXUIElement) -> Option<String> {
-    copy_attr(window, "AXTitle")?
+fn copy_string(element: &AXUIElement, attribute: &str) -> Option<String> {
+    copy_attr(element, attribute)?
         .downcast::<CFString>()
         .ok()
         .map(|s| s.to_string())
+}
+
+fn title(window: &AXUIElement) -> Option<String> {
+    copy_string(window, "AXTitle")
 }
 
 fn copy_bool(element: &AXUIElement, attribute: &str) -> Option<bool> {

@@ -714,6 +714,17 @@ fn apply_layout(engine: &mut Engine, index: usize, follow_up: bool) {
         state.config.spacing,
         state.config.hide_others,
     );
+    if state.config.hide_others
+        && report.variant_name.is_some()
+        && !layout.matching_variant(&setup).is_some_and(|v| {
+            v.windows
+                .iter()
+                .any(|w| apps::normalize(&w.app) == "vitrail")
+        })
+        && let Some(window) = engine.window.as_ref().filter(|w| w.isVisible())
+    {
+        hide_configurator(window);
+    }
     bridge.emit(PlatformEvent::LayoutApplied(report.clone()));
 
     // Apps that were just launched get their windows placed once they're up.
