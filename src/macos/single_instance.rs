@@ -50,9 +50,45 @@ pub fn acquire(path: &Path) -> Result<InstanceLock, AcquireError> {
     })
 }
 
+/// Posted by a second launch; the running instance shows its configurator.
+/// Same name as Vitrail 2.x, so either version can wake the other.
+pub const REOPEN_NOTIFICATION: &str = "com.thomastastet.vitrail.openConfigurator";
+
 /// Asks the running instance to show its configurator (it is then safe to exit).
 pub fn notify_running_instance() {
-    // STUB: NSDistributedNotificationCenter post "com.thomastastet.vitrail.show"
+    use objc2_foundation::{NSDistributedNotificationCenter, NSString};
+
+    let name = NSString::from_str(REOPEN_NOTIFICATION);
+    // SAFETY: no object / user info; the name is a valid NSString.
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter()
+            .postNotificationName_object_userInfo_deliverImmediately(&name, None, None, true);
+    }
+}
+
+/// Calls `callback` (main thread) whenever a second launch posts
+/// [`REOPEN_NOTIFICATION`]. The observer lives for the process lifetime.
+pub fn observe_reopen_notification(callback: impl Fn() + 'static) {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSOperationQueue, NSString,
+    };
+
+    let block = RcBlock::new(move |_note: NonNull<NSNotification>| callback());
+    let name = NSString::from_str(REOPEN_NOTIFICATION);
+    // SAFETY: the block runs on the main queue only; the center retains it.
+    // The token is kept alive on purpose (never removed).
+    let token = unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    std::mem::forget(token);
 }
 
 #[cfg(test)]
