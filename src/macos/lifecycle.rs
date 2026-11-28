@@ -31,7 +31,9 @@ use super::feedback::{self, Cue};
 use super::hotkeys::{self, HotkeyManager};
 use super::hud::HudController;
 use super::status_bar::StatusBar;
-use super::{accessibility, apps, login_item, screens, single_instance, window_manager};
+use super::{
+    accessibility, apps, login_item, permission_guide, screens, single_instance, window_manager,
+};
 use crate::config::{Config, DisplaySetup};
 use crate::hud_model::{HudToast, HudToastKind};
 use crate::state::{
@@ -408,6 +410,7 @@ pub fn quit() {
     match MainThreadMarker::new() {
         Some(mtm) => {
             hotkeys::stop_recording();
+            permission_guide::close();
             with_engine(|e| e.hotkeys.unregister_all());
             NSApplication::sharedApplication(mtm).terminate(None);
         }
@@ -523,6 +526,11 @@ fn handle(engine: &mut Engine, command: PlatformCommand) {
         }
         PlatformCommand::OpenAccessibilitySettings => {
             accessibility::open_settings();
+            if !accessibility::is_trusted() {
+                // Floats over System Settings: drag Vitrail into the list
+                // (or the `+` steps on macOS 27.3+).
+                permission_guide::show();
+            }
             refresh_permission(&bridge);
             poll_accessibility(&bridge);
         }
@@ -826,6 +834,11 @@ fn report_error(engine: &mut Engine, title: &str, detail: &str) {
 
 fn refresh_permission(bridge: &AppBridge) {
     let now = accessibility::permission_state();
+    if now == PermissionState::Granted && permission_guide::is_open() {
+        // Let the poll celebrate it (sound, toast, window back to front).
+        poll_accessibility(bridge);
+        return;
+    }
     if bridge.with_state(|s| s.status.accessibility != now) {
         bridge.emit(PlatformEvent::PermissionChanged(now));
     }
@@ -844,10 +857,16 @@ fn poll_tick(bridge: AppBridge, tick: u32) {
     const MAX_TICKS: u32 = 800;
     if accessibility::is_trusted() {
         POLLING_ACCESSIBILITY.with(|p| p.set(false));
+        // The guide may have closed itself already (it checks more often).
+        let from_guide = permission_guide::take_granted_while_open() || permission_guide::is_open();
+        permission_guide::close();
         if bridge.with_state(|s| s.status.accessibility != PermissionState::Granted) {
-            bridge.emit(PlatformEvent::PermissionChanged(PermissionState::Granted));
             let sounds = bridge.with_state(|s| s.config.hud.sounds);
             feedback::cue(Cue::Complete, sounds);
+            if from_guide {
+                bring_configurator_back();
+            }
+            bridge.emit(PlatformEvent::PermissionChanged(PermissionState::Granted));
             let title = "Accessibility access granted";
             let message = Some("Vitrail can now arrange your windows".to_string());
             let shown =
@@ -927,6 +946,17 @@ fn install_window_proxy(bridge: AppBridge, attempt: u32) {
             install_window_proxy(bridge, attempt + 1)
         });
     }
+}
+
+/// After access is granted from System Settings: brings the configurator
+/// (with its setup tour) back to front, if it was open.
+fn bring_configurator_back() {
+    with_engine(|engine| {
+        let visible = engine.window.as_ref().is_some_and(|w| w.isVisible());
+        if visible {
+            show_configurator(engine);
+        }
+    });
 }
 
 fn hide_configurator(window: &NSWindow) {

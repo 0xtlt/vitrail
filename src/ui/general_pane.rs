@@ -135,7 +135,7 @@ fn accessibility_card(v: &RootView, cx: &mut Context<RootView>) -> Div {
                                 text(if denied {
                                     "Vitrail can't move windows yet"
                                 } else {
-                                    "Waiting for Accessibility access"
+                                    "Waiting for window access"
                                 })
                                 .text_size(TEXT_MD)
                                 .medium()
@@ -143,7 +143,15 @@ fn accessibility_card(v: &RootView, cx: &mut Context<RootView>) -> Div {
                             ),
                     )
                     .child(
-                        text("macOS asks you to allow Vitrail under Privacy & Security → Accessibility before it can place other apps' windows. Nothing else changes on your Mac, and window titles never leave memory.")
+                        text(format!(
+                            "macOS asks you to allow Vitrail under Privacy & Security → {} before it can place other apps' windows. {} Nothing else changes on your Mac, and window titles never leave memory.",
+                            super::privacy_list_name(),
+                            if super::permission_drag_supported() {
+                                "Open System Settings also opens a floating guide: drag Vitrail from it straight into the list."
+                            } else {
+                                "Open System Settings also opens a floating guide that walks you through adding Vitrail with +."
+                            }
+                        ))
                             .text_size(TEXT_SM)
                             .text_color(color::text_muted())
                             .leading(1.35),

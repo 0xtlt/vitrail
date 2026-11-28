@@ -17,9 +17,9 @@ use super::icons::{Icon, icon, icon_sized};
 use super::keycaps::{TrayState, keycap_tray};
 use super::tokens::{
     METRICS, RADIUS_LG, RADIUS_MD, S4, S6, S8, S12, S16, S24, TEXT_DISPLAY, TEXT_LG, TEXT_MD,
-    TEXT_SM, color, tile_hue,
+    TEXT_SM, TEXT_XS, color, tile_hue,
 };
-use super::{RootView, hotkey_tokens};
+use super::{RootView, hotkey_tokens, permission_drag_supported, privacy_list_name};
 
 const COLUMN_W: f32 = 520.0;
 /// Presets the welcome showcase cycles through.
@@ -372,9 +372,11 @@ fn access(v: &RootView, cx: &mut Context<RootView>) -> Div {
                             .text_color(color::text_base()),
                     ),
             )
+            .child(permission_steps())
             .child(
                 div()
                     .flex_row()
+                    .items_center()
                     .gap(S8)
                     .child(
                         btn("Open System Settings", ButtonStyle::Primary).on_click(cx.listener(
@@ -400,7 +402,10 @@ fn access(v: &RootView, cx: &mut Context<RootView>) -> Div {
         .child(heading(
             "Step 2 · Window access",
             "Let Vitrail move your windows.",
-            "macOS keeps window control behind Accessibility. Turn Vitrail on in System Settings → Privacy & Security → Accessibility; this page updates by itself.",
+            &format!(
+                "macOS keeps window control behind a privacy switch. Turn Vitrail on in System Settings → Privacy & Security → {}; this page updates by itself.",
+                privacy_list_name()
+            ),
         ))
         .child(
             div()
@@ -427,6 +432,121 @@ fn access(v: &RootView, cx: &mut Context<RootView>) -> Div {
                 .border_color(color::border_weak())
                 .child(status),
         )
+}
+
+/// The two steps to grant access, with a preview of the floating guide's
+/// draggable tile.
+fn permission_steps() -> Div {
+    let drag = permission_drag_supported();
+    let list = privacy_list_name();
+    let badge = |n: &str| {
+        div()
+            .w(20.)
+            .h(20.)
+            .rounded(10.)
+            .flex_shrink_0()
+            .bg(color::accent_soft())
+            .items_center()
+            .justify_center()
+            .child(
+                text(n.to_string())
+                    .text_size(TEXT_XS)
+                    .semibold()
+                    .text_color(color::accent()),
+            )
+    };
+    let row = |n: &str, body: Div| {
+        div()
+            .flex_row()
+            .items_center()
+            .gap(S8)
+            .child(badge(n))
+            .child(body.flex_1().min_w(0.))
+    };
+    let line = |s: String| {
+        text(s)
+            .text_size(TEXT_SM)
+            .leading(1.35)
+            .text_color(color::text_muted())
+    };
+    let second = if drag {
+        div()
+            .flex_row()
+            .items_center()
+            .gap(S8)
+            .child(tile_preview())
+            .child(div().flex_1().min_w(0.).child(line(format!(
+                "Drag the Vitrail tile from the floating guide straight into “{list}” and toggle it on."
+            ))))
+    } else {
+        div().child(line(format!(
+            "Click + under “{list}”, choose Vitrail and toggle it on. The floating guide shows the way."
+        )))
+    };
+    div()
+        .gap(S8)
+        .p(S12)
+        .rounded(RADIUS_MD)
+        .bg(color::surface_alt())
+        .accessibility_label(if drag {
+            "1. Click Open System Settings. 2. Drag the Vitrail tile from the floating guide into the list and toggle it on."
+        } else {
+            "1. Click Open System Settings. 2. Click plus under the list, choose Vitrail and toggle it on."
+        })
+        .child(row(
+            "1",
+            div().child(line("Click Open System Settings.".to_string())),
+        ))
+        .child(row("2", second))
+}
+
+/// A miniature of the guide's draggable tile.
+fn tile_preview() -> Div {
+    let mut grip = div().flex_row().gap(2.);
+    for _ in 0..2 {
+        let mut col = div().gap(2.);
+        for _ in 0..3 {
+            col = col.child(div().w(2.).h(2.).rounded(1.).bg(color::text_faint()));
+        }
+        grip = grip.child(col);
+    }
+    div()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(S6)
+        .pl(S4)
+        .pr(S6)
+        .h(28.)
+        .rounded(RADIUS_MD)
+        .bg(color::surface())
+        .border(1.)
+        .border_color(color::border_muted())
+        .shadow(Shadow::new(0., 1., 3., rgba(0x000000, 0.08)))
+        .inert(true)
+        .child(
+            div()
+                .w(20.)
+                .h(20.)
+                .rounded(5.)
+                .bg_linear_gradient(135., [(rgb(0x4F7BF7), 0.0), (rgb(0x8B6CF2), 1.0)]),
+        )
+        .child(
+            div()
+                .gap(0.)
+                .child(
+                    text("Vitrail")
+                        .text_size(TEXT_XS)
+                        .semibold()
+                        .text_color(color::text_base()),
+                )
+                .child(
+                    text("Drag me")
+                        .text_size(9.)
+                        .text_color(color::text_faint()),
+                ),
+        )
+        .child(grip)
 }
 
 // MARK: Step 3

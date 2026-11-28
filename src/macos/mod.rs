@@ -12,6 +12,7 @@ pub mod hotkeys;
 pub mod hud;
 pub mod lifecycle;
 pub mod login_item;
+pub mod permission_guide;
 pub mod screens;
 pub mod single_instance;
 pub mod status_bar;

@@ -37,6 +37,32 @@ use crate::state::{AppBridge, AppState, PermissionState, PlatformCommand, Platfo
 use self::canvas::{CanvasDrag, DEFAULT_STAGE};
 use self::editor::{Editor, Tour, TourAdvance};
 
+/// What System Settings calls the privacy list Vitrail must be enabled in
+/// (it changed names in macOS 27).
+pub fn privacy_list_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::accessibility::privacy_list_name()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Accessibility"
+    }
+}
+
+/// Whether the floating permission guide lets the user drag Vitrail into
+/// the privacy list (before macOS 27.3); otherwise it walks through `+`.
+pub fn permission_drag_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::permission_guide::drag_supported()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 /// Configurator window size (points).
 pub const WINDOW_SIZE: (f32, f32) = (920.0, 660.0);
 /// The smallest size the layout still works at.
