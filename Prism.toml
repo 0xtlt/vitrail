@@ -1,0 +1,9 @@
+[app]
+name = "Vitrail"
+bundle_id = "com.thomastastet.vitrail"
+version = "3.0.0"
+icon = "icon.png"   # 1024×1024 PNG
+description = "A lightweight macOS window layout manager."
+
+[macos]
+deployment_target = "14.0"   # MACOSX_DEPLOYMENT_TARGET
